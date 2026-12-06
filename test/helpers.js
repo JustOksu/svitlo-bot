@@ -38,10 +38,14 @@ export function fakeTelegram({ goneChats = [] } = {}) {
     async answerCallbackQuery(id, text) {
       sent.push({ type: 'answer', id, text });
     },
-    async sendPhoto(chatId, photo, caption) {
+    async sendPhoto(chatId, photo, caption, extra = {}) {
       check(chatId);
-      sent.push({ type: 'photo', chatId, photo: typeof photo === 'string' ? photo : `<upload ${photo.length} bytes>`, caption });
-      return { photo: [{ file_id: 'small' }, { file_id: 'FILE_ID_123' }] };
+      sent.push({ type: 'photo', chatId, photo: typeof photo === 'string' ? photo : `<upload ${photo.length} bytes>`, caption, extra });
+      return { message_id: ++msgId, photo: [{ file_id: 'small' }, { file_id: 'FILE_ID_123' }] };
+    },
+    async deleteMessage(chatId, messageId) {
+      sent.push({ type: 'delete', chatId, messageId });
+      return true;
     },
     async getMe() {
       return { username: 'svitlo_test_bot' };

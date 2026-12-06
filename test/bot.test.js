@@ -75,6 +75,24 @@ assert.match(last(222).text, /ДТЕК Дніпро · подгруппа 4.2[\s
 await bot.handleUpdate(msg(NEIGHBOR, '/start'));
 assert.match(last(222).text, /Твои подписки:<\/b> ДТЕК Одеса 6.2, ДТЕК Дніпро 4.2, ЦЕК 3.1/);
 
+// /now с картинкой: checker сохранил file_id для текущего графика ДТЕК 6.2 → фото с подписью, остальные — текстом
+const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Kyiv' }).format(new Date());
+await db.setMeta('photo:dtek:6.2', { key: `${today}:${'0'.repeat(20) + '111111' + '0'.repeat(22)}`, fileId: 'PHOTO_6_2' });
+let mark = tg.sent.length;
+await bot.handleUpdate(msg(NEIGHBOR, '/now'));
+let nowMsgs = tg.sent.slice(mark);
+assert.deepEqual(nowMsgs.map((m) => m.type), ['photo', 'message']);
+assert.equal(nowMsgs[0].photo, 'PHOTO_6_2');
+assert.match(nowMsgs[0].caption, /ДТЕК Одеса · подгруппа 6\.2[\s\S]*10:00–13:00/);
+assert.match(nowMsgs[1].text, /ДТЕК Дніпро · подгруппа 4\.2[\s\S]*ЦЕК · подгруппа 3\.1/);
+// Картинка от другого графика (устарела) — только текст
+await db.setMeta('photo:dtek:6.2', { key: `${today}:${'1'.repeat(48)}`, fileId: 'OLD' });
+mark = tg.sent.length;
+await bot.handleUpdate(msg(NEIGHBOR, '/now'));
+nowMsgs = tg.sent.slice(mark);
+assert.deepEqual(nowMsgs.map((m) => m.type), ['message'], 'устаревшую картинку не показываем');
+assert.match(nowMsgs[0].text, /ДТЕК Одеса · подгруппа 6\.2[\s\S]*ЦЕК/);
+
 // Приглашение
 await bot.handleUpdate(msg(ADMIN, '/invite 2'));
 const link = last(111).text.match(/https:\/\/t\.me\/svitlo_test_bot\?start=(\S+)/);

@@ -7,7 +7,7 @@
 // 5) напоминает за 15–60 минут до отключения тем, кто включил /remind; 6) разовые объявления о новых функциях.
 import * as realDb from '../lib/db.js';
 import { PROVIDERS, GROUPS } from '../lib/providers.js';
-import { diffDays, fingerprint, kyivDate, addDays } from '../lib/schedule.js';
+import { diffDays, fingerprint, kyivDate, addDays, daysKey } from '../lib/schedule.js';
 import { buildCaption, buildOutageText, escapeHtml, addressLabel } from '../lib/message.js';
 import { createTelegram } from '../lib/telegram.js';
 import { parseAdmins } from '../lib/bot.js';
@@ -116,6 +116,7 @@ export async function runCheck({ db = realDb, tg, sources, render, config = read
         }
         log.log(`${provider.short} ${grp}: изменились ${changed.map((d) => d.date).join(', ')} → ${chatIds.length} подписчикам`);
       }
+      if (chatIds.length) await cachePhoto({ db, tg, render, config, log, providerId, provider, grp, days });
       await db.storeDays(providerId, grp, days);
     }
   }
@@ -134,6 +135,27 @@ export async function runCheck({ db = realDb, tg, sources, render, config = read
 
   log.log(`Готово: источники ${Object.keys(results).join(', ') || 'нет'}, отправлено сообщений: ${sent}, напоминаний: ${reminders}.`);
   return { sent, reminders, results };
+}
+
+// Картинка графика для /now: бот на Vercel без браузера рисовать не может, поэтому шлёт готовую по file_id.
+// Чистая картинка (без пометок «новый/изменён» и времени обновления) один раз загружается в Telegram —
+// тихим сообщением первому админу, которое сразу удаляется (file_id после удаления остаётся рабочим).
+// Перерисовывается, только когда график подгруппы изменился или сменились сутки.
+async function cachePhoto({ db, tg, render, config, log, providerId, provider, grp, days }) {
+  const metaKey = `photo:${providerId}:${grp}`;
+  const key = daysKey(days);
+  if ((await db.getMeta(metaKey))?.key === key) return;
+  const admin = config.admins[0];
+  if (!admin) return;
+  try {
+    const png = await render({ provider, group: grp, days, changed: [], update: null });
+    const msg = await tg.sendPhoto(admin, png, undefined, { disable_notification: true });
+    if (msg?.message_id) await tg.deleteMessage(admin, msg.message_id).catch(() => {});
+    const fileId = msg?.photo?.at(-1)?.file_id;
+    if (fileId) await db.setMeta(metaKey, { key, fileId });
+  } catch (err) {
+    log.error(`картинка ${providerId} ${grp}: ${err.message}`);
+  }
 }
 
 // Каждое объявление уходит всем активным пользователям один раз (отметка в meta ставится до рассылки,

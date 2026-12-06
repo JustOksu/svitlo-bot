@@ -48,12 +48,14 @@ const sources = {
 };
 const render = async () => Buffer.from('png');
 const run = (tg) => runCheck({ db, tg, sources, render, config, now, log: quiet });
+// Уведомления подписчикам (без тихой загрузки картинки для /now админу)
+const notifications = (t) => t.sent.filter((m) => m.type === 'photo' && !m.extra?.disable_notification);
 const ANNOUNCE = /Новое в боте: напоминание перед отключением/;
 
 // 1) Первый прогон: база пустая → подписчики ДТЕК 6.2 получают график; ЦЕК без отключений молчит; админу — «адрес найден»
 let tg = fakeTelegram();
 await run(tg);
-let photos = tg.sent.filter((m) => m.type === 'photo');
+let photos = notifications(tg);
 assert.deepEqual(photos.map((p) => p.chatId).sort(), [111, 222, 333]);
 assert.equal(photos[0].photo, '<upload 3 bytes>');
 assert.ok(photos.slice(1).every((p) => p.photo === 'FILE_ID_123'), 'картинка загружается один раз, дальше по file_id');
@@ -61,6 +63,13 @@ assert.match(photos[0].caption, /ДТЕК Одеса, подгруппа <b>6.2<
 assert.ok(tg.byChat(111).some((m) => /Адрес найден[\s\S]*Тестового Петра, 12\/4[\s\S]*6.2/.test(m.text)));
 assert.equal((await db.getAddress(111)).street, 'вул. Петра Тестового', 'адрес из DTEK_* перенесён в базу как адрес админа');
 assert.equal((await db.getAddress(111)).state.found.queue, '6.2');
+// Чистая картинка для /now: тихо админу и сразу удалена; file_id сохранён для подгрупп с подписчиками
+const silent = tg.sent.filter((m) => m.type === 'photo' && m.extra?.disable_notification);
+assert.equal(silent.length, 2, 'ДТЕК 6.2 и ЦЕК 1.1 — у них есть подписчики');
+assert.ok(silent.every((m) => m.chatId === '111' && m.caption === undefined));
+assert.equal(tg.sent.filter((m) => m.type === 'delete').length, 2, 'тихие сообщения удалены');
+assert.equal((await db.getMeta('photo:dtek:6.2')).fileId, 'FILE_ID_123');
+assert.equal(await db.getMeta('photo:dtek:1.1'), null, 'без подписчиков картинку не готовим');
 // Объявление о напоминаниях — один раз всем активным, с кнопкой настройки
 const announced = tg.sent.filter((m) => ANNOUNCE.test(m.text || ''));
 assert.deepEqual(announced.map((m) => m.chatId).sort(), [111, 222, 333], 'pending-пользователь объявление не получает');
@@ -79,10 +88,12 @@ dtekDays = allGroups((g) => [
 cekDays = allGroups((g) => [{ date: TODAY, slots: intervalsToSlots([]) }, { date: TOMORROW, slots: intervalsToSlots(g === '1.1' ? [{ from: '08:00', to: '11:00' }] : []) }]);
 tg = fakeTelegram({ goneChats: [333] });
 await run(tg);
-photos = tg.sent.filter((m) => m.type === 'photo');
+photos = notifications(tg);
 assert.deepEqual(photos.map((p) => `${p.chatId}:${/ЦЕК/.test(p.caption) ? 'cek' : 'dtek'}`).sort(), ['111:dtek', '222:cek', '222:dtek']);
 assert.match(photos.find((p) => /ДТЕК/.test(p.caption)).caption, /пн, 07.12<\/b> 🆕[\s\S]*16:00–19:30/);
 assert.equal((await db.getUser(333)).status, 'gone', 'заблокировавший бота помечен и больше не получает');
+assert.match((await db.getMeta('photo:dtek:6.2')).key, new RegExp(`${TOMORROW}:`), 'график изменился — картинка для /now перерисована');
+assert.equal(tg.sent.filter((m) => m.type === 'photo' && m.extra?.disable_notification).length, 2);
 
 // 4) Аварийное отключение по адресу → админу; потом сдвиг прогноза; потом снятие
 home = { ...home, info: { sub_type: 'Екстренні відключення (Аварійне без застосування графіку погодинних відключень)', start_date: '14:05 06.12.2026', end_date: '17:00 06.12.2026', sub_type_reason: ['GPV6.2'] } };
@@ -118,14 +129,14 @@ tg = fakeTelegram();
 await run(tg);
 await run(tg);
 assert.equal(tg.sent.filter((m) => /ЦЕК: не смог разобрать/.test(m.text || '')).length, 1);
-assert.equal(tg.sent.filter((m) => m.type === 'photo').length, 0);
+assert.equal(notifications(tg).length, 0);
 
 // 7) ДТЕК Дніпро: подписчик 4.2 получает свой график, Одеса и ЦЕК не задеты
 await db.toggleSubscription(111, 'dtek_dnem', '4.2');
 dnemDays = allGroups((g) => [{ date: TODAY, slots: intervalsToSlots(g === '4.2' ? [{ from: '18:00', to: '21:00' }] : []) }]);
 tg = fakeTelegram();
 const res = await run(tg);
-photos = tg.sent.filter((m) => m.type === 'photo');
+photos = notifications(tg);
 assert.equal(photos.length, 1);
 assert.equal(photos[0].chatId, 111);
 assert.match(photos[0].caption, /ДТЕК Дніпро, подгруппа <b>4.2<\/b>[\s\S]*18:00–21:00/);
