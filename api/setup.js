@@ -17,6 +17,7 @@ export default async function handler(req, res) {
       commands: [
         { command: 'groups', description: 'Выбрать компанию и подгруппы' },
         { command: 'now', description: 'Текущий график' },
+        { command: 'remind', description: 'Напоминать за 15–60 минут до отключения' },
         { command: 'address', description: 'Мой адрес: аварийные отключения по дому' },
         { command: 'stop', description: 'Отписаться от всего' },
         { command: 'help', description: 'Помощь' },

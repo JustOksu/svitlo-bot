@@ -2,8 +2,10 @@ name: Проверка графиков
 
 on:
   schedule:
-    - cron: '*/10 * * * *'   # GitHub запускает с задержкой в несколько минут — это нормально
-  workflow_dispatch: {}       # ручной запуск кнопкой Run workflow
+    # Запасное расписание: GitHub его не гарантирует (откладывает и пропускает запуски, особенно в начале часа).
+    # Основной запуск каждые 10 минут — через cron-job.org и workflow_dispatch (см. README, «Запуск каждые 10 минут»).
+    - cron: '7,17,27,37,47,57 * * * *'
+  workflow_dispatch: {}       # ручной запуск: кнопка Run workflow или API (cron-job.org)
 
 concurrency:
   group: svitlo-check

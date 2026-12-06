@@ -1,0 +1,75 @@
+// Напоминания перед отключением: поиск начала отключений и отправка «за N минут» без повторов.
+import assert from 'node:assert/strict';
+import { memoryDb, fakeTelegram } from './helpers.js';
+import { outageStarts, sendReminders } from '../lib/reminders.js';
+import { intervalsToSlots, fingerprint, MAYBE } from '../lib/schedule.js';
+
+const fp = (list) => fingerprint(intervalsToSlots(list));
+const at = (hhmm, day = '2026-12-06') => new Date(`${day}T${hhmm}:00+02:00`); // декабрь — Киев UTC+2
+
+// ---- outageStarts ----
+const nextDay = fp([{ from: '00:00', to: '02:00' }]);
+const list = outageStarts(
+  [
+    { day: '2026-12-05', fingerprint: fp([{ from: '22:00', to: '00:00' }]) },
+    { day: '2026-12-06', fingerprint: fp([{ from: '00:00', to: '01:00' }, { from: '14:00', to: '17:00' }, { from: '23:00', to: '00:00' }]) },
+    { day: '2026-12-07', fingerprint: nextDay.slice(0, 20) + MAYBE + nextDay.slice(21) }, // 10:00 «возможно»
+  ],
+  '2026-12-05',
+);
+assert.deepEqual(
+  list.map((o) => `${o.key} ${o.from}–${o.to}`),
+  ['2026-12-05T22:00 22:00–01:00', '2026-12-06T14:00 14:00–17:00', '2026-12-06T23:00 23:00–02:00'],
+  'ночные отключения склеиваются через полночь, «возможно» не считается',
+);
+assert.equal(list[1].start.toISOString(), '2026-12-06T12:00:00.000Z');
+
+// ---- sendReminders ----
+const db = await memoryDb();
+const users = { 1: [15, 60], 2: [30], 3: [], 4: [15], 5: [], 6: [60] };
+for (const [id, rem] of Object.entries(users)) {
+  await db.upsertUser({ chatId: Number(id), name: `u${id}`, username: null, status: id === '4' ? 'pending' : 'active' });
+  await db.setReminders(Number(id), rem);
+  await db.toggleSubscription(Number(id), 'dtek', '6.2');
+}
+await db.toggleSubscription(2, 'cek', '1.1');
+await db.storeDays('dtek', '6.2', [{ date: '2026-12-06', fingerprint: fp([{ from: '14:00', to: '17:00' }]) }]);
+await db.storeDays('cek', '1.1', [{ date: '2026-12-06', fingerprint: fp([{ from: '14:30', to: '16:00' }]) }]);
+
+const run = async (now, goneChats = []) => {
+  const tg = fakeTelegram({ goneChats });
+  await sendReminders({ db, tg, now, log: { log() {}, error() {} } });
+  return tg;
+};
+
+let tg = await run(at('12:50')); // 70 минут до отключения — рано
+assert.equal(tg.sent.length, 0);
+
+tg = await run(at('13:05')); // 55 минут: «за 60» у 1 и 6
+assert.deepEqual(tg.sent.map((m) => m.chatId).sort(), [1, 6]);
+assert.match(tg.byChat(1)[0].text, /Через 55 мин отключение[\s\S]*ДТЕК Одеса, подгруппа <b>6\.2<\/b>: 🔴 14:00–17:00[\s\S]*\/remind/);
+
+tg = await run(at('13:06'));
+assert.equal(tg.sent.length, 0, 'повторно не напоминает');
+
+tg = await run(at('13:35')); // 25 минут: «за 30» у 2 — по ДТЕК; ЦЕК 14:30 ещё через 55 минут
+assert.deepEqual(tg.sent.map((m) => m.chatId), [2]);
+assert.match(tg.sent[0].text, /Через 25 мин[\s\S]*ДТЕК Одеса/);
+
+await db.setReminders(5, [15, 60]); // 5 включил напоминания поздно
+tg = await run(at('13:50')); // 10 минут: «за 15» у 1; у 5 и «за 60», и «за 15» — одним сообщением
+assert.deepEqual(tg.sent.map((m) => m.chatId).sort(), [1, 5]);
+assert.equal(tg.byChat(5).length, 1, 'опоздавшая проверка — одно сообщение, а не два');
+assert.match(tg.byChat(5)[0].text, /Через 10 мин/);
+assert.equal(tg.byChat(4).length, 0, 'pending-пользователь не получает');
+assert.equal(tg.byChat(3).length, 0, 'без напоминаний — ничего');
+
+tg = await run(at('14:05'), [2]); // ДТЕК уже началось; ЦЕК 14:30 через 25 минут → 2, но он заблокировал бота
+assert.equal(tg.sent.length, 0);
+assert.equal((await db.getUser(2)).status, 'gone');
+
+// График изменился: отключение перенесли на 18:00 → новое напоминание
+await db.storeDays('dtek', '6.2', [{ date: '2026-12-06', fingerprint: fp([{ from: '18:00', to: '20:00' }]) }]);
+tg = await run(at('17:50'));
+assert.deepEqual(tg.sent.map((m) => m.chatId).sort(), [1, 5, 6]);
+console.log('reminders: ok');

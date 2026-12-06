@@ -4,6 +4,7 @@
 // 3) подписчикам изменившихся подгрупп отправляет картинку + текст;
 // 4) по адресам пользователей (/address) сообщает каждому об аварийных/экстренных отключениях по его дому.
 //    Адрес из переменных DTEK_STREET/DTEK_HOUSE один раз переносится в базу как адрес первого админа.
+// 5) напоминает за 15–60 минут до отключения тем, кто включил /remind; 6) разовые объявления о новых функциях.
 import * as realDb from '../lib/db.js';
 import { PROVIDERS, GROUPS } from '../lib/providers.js';
 import { diffDays, fingerprint, kyivDate, addDays } from '../lib/schedule.js';
@@ -11,6 +12,7 @@ import { buildCaption, buildOutageText, escapeHtml, addressLabel } from '../lib/
 import { createTelegram } from '../lib/telegram.js';
 import { parseAdmins } from '../lib/bot.js';
 import { parseOutage, addressKey } from '../lib/sources/dtek-address.js';
+import { sendReminders } from '../lib/reminders.js';
 
 const env = process.env;
 
@@ -116,8 +118,52 @@ export async function runCheck({ db = realDb, tg, sources, render, config = read
     }
   }
   await db.pruneDays(addDays(today, -2));
-  log.log(`Готово: источники ${Object.keys(results).join(', ') || 'нет'}, отправлено сообщений: ${sent}.`);
-  return { sent, results };
+
+  // ---------- 5. Напоминания перед отключением (/remind) ----------
+  const { reminders } = await sendReminders({ db, tg, now, log }).catch((err) => {
+    log.error(`напоминания: ${err.message}`);
+    return { reminders: 0 };
+  });
+
+  // ---------- 6. Разовые объявления о новых функциях ----------
+  await announce({ db, tg, log });
+
+  log.log(`Готово: источники ${Object.keys(results).join(', ') || 'нет'}, отправлено сообщений: ${sent}, напоминаний: ${reminders}.`);
+  return { sent, reminders, results };
+}
+
+// Каждое объявление уходит всем активным пользователям один раз (отметка в meta ставится до рассылки,
+// поэтому при сбое посреди рассылки повторов не будет).
+const ANNOUNCEMENTS = [
+  {
+    id: 'reminders',
+    text:
+      '🆕 <b>Новое в боте: напоминание перед отключением</b>\n\n' +
+      'Могу написать за <b>15, 30, 45 или 60 минут</b> до отключения света по графику твоих подгрупп — ' +
+      'чтобы успеть зарядить телефон, доделать дела и выключить технику.\n\n' +
+      'Это по желанию: включить, выбрать время (можно несколько) или выключить — кнопкой ниже или командой /remind.',
+    reply_markup: { inline_keyboard: [[{ text: '⏰ Настроить напоминания', callback_data: 'r:menu' }]] },
+  },
+];
+
+async function announce({ db, tg, log }) {
+  for (const a of ANNOUNCEMENTS) {
+    const key = `announce:${a.id}`;
+    if (await db.getMeta(key)) continue;
+    const ids = await db.activeUserIds();
+    await db.setMeta(key, { at: new Date().toISOString(), users: ids.length });
+    let ok = 0;
+    for (const chatId of ids) {
+      try {
+        await tg.sendMessage(chatId, a.text, { reply_markup: a.reply_markup });
+        ok++;
+      } catch (err) {
+        log.error(`announce ${chatId}: ${err.message}`);
+        if (err.userGone) await db.setUserStatus(chatId, 'gone');
+      }
+    }
+    log.log(`Объявление «${a.id}»: отправлено ${ok} из ${ids.length}.`);
+  }
 }
 
 // Старый адрес из переменных DTEK_* становится адресом первого админа в базе — один раз.

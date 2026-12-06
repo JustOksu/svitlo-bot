@@ -4,18 +4,23 @@
 
 Каждый пользователь может указать свой адрес (`/address`, ДТЕК Одеса и ДТЕК Дніпро) и получать личные уведомления об аварийных и экстренных отключениях по своему дому: 🚨 отключение и прогноз, ⏱ новый прогноз, 💡 отключение снято.
 
+По желанию бот напоминает перед отключением по графику: `/remind` → выбрать **15, 30, 45 и/или 60 минут** (можно несколько) или выключить.
+
 ## Как устроено
 
 ```
 Telegram ──webhook──▶ Vercel  api/telegram.js   /start, приглашения, кнопки выбора подгрупп, /now
                          │
                          ▼
-                       Neon Postgres   users · subscriptions · invites · schedules · meta
+                       Neon Postgres   users · subscriptions · invites · schedules · addresses · reminder_log · meta
                          ▲
-GitHub Actions (каждые ~10 мин)  checker/index.js
+cron-job.org ──каждые 10 мин──▶ GitHub Actions  checker/index.js   (+ запасное расписание GitHub)
    ├─ ДТЕК: dtek-oem.com.ua и dtek-dnem.com.ua в headless-Chromium → DisconSchedule.fact (+ дома пользователей через getHomeNum, одна улица — один запрос)
    ├─ ЦЕК:  cek.dp.ua, POST queue=all&date=… → массивы times1…times12
-   └─ сравнивает с Neon → подписчикам изменившихся подгрупп: картинка + текст
+   ├─ сравнивает с Neon → подписчикам изменившихся подгрупп: картинка + текст
+   └─ напоминания «через N минут отключение» (/remind) по сохранённому графику
+
+cron-job.org ──каждые 1–5 мин──▶ Vercel  api/remind.js   те же напоминания точно по времени (без браузера, только база)
 ```
 
 - Картинка для подгруппы загружается в Telegram один раз, остальным подписчикам она уходит по `file_id`.
@@ -30,7 +35,7 @@ GitHub Actions (каждые ~10 мин)  checker/index.js
 - `/invite 5` — ссылка-приглашение на 5 человек: по ней доступ открывается сразу.
 - `/users` — список пользователей и их подписки; `/allow ID`, `/block ID`.
 
-Команды для всех: `/groups` — выбрать подгруппы, `/now` — текущий график, `/address` — мой адрес (аварийные отключения по дому), `/stop` — отписаться и удалить адрес.
+Команды для всех: `/groups` — выбрать подгруппы, `/now` — текущий график, `/remind` — напоминания перед отключением, `/address` — мой адрес (аварийные отключения по дому), `/stop` — отписаться, выключить напоминания и удалить адрес.
 
 Адрес вводится по шагам: компания → населённый пункт (кнопка или текст, «Одеса» → «м. Одеса») → улица → дом. Найти дом может только браузер, поэтому адрес проверяет checker при ближайшем запуске (обычно до 15 минут) и сам пишет, нашёлся ли дом и в какой он подгруппе.
 
@@ -55,6 +60,17 @@ GitHub Actions (каждые ~10 мин)  checker/index.js
 
 Actions → «Проверка графиков» → **Run workflow**. В логе должно быть «Готово: источники dtek, cek…».
 
+### 4а. Запуск каждые 10 минут (cron-job.org)
+Расписание `schedule` в GitHub Actions **не гарантировано**: при нагрузке GitHub откладывает и пропускает запуски (у нового репозитория их может не быть часами). Поэтому проверку запускает внешний бесплатный планировщик:
+
+1. GitHub → **Settings → Developer settings → Fine-grained personal access tokens → Generate new token**: доступ только к репозиторию `svitlo-bot`, права **Actions: Read and write**. Токен никуда, кроме cron-job.org, не вставляй.
+2. [cron-job.org](https://cron-job.org) → **Create cronjob**:
+   - URL: `https://api.github.com/repos/<владелец>/svitlo-bot/actions/workflows/check.yml/dispatches`
+   - Schedule: каждые 10 минут
+   - **Advanced**: Request method `POST`; Headers: `Authorization: Bearer <токен>`, `Accept: application/vnd.github+json`, `Content-Type: application/json`; Request body: `{"ref":"main"}`
+   - Успешный ответ GitHub — `204`.
+3. (Для точных напоминаний) второй cronjob: `https://<проект>.vercel.app/api/remind`, метод GET, каждые 1–5 минут. Ключ не нужен: функция только досылает положенные напоминания и ничего не повторяет.
+
 ### 5. Пользоваться
 Напиши боту /start → выбери компанию → подгруппу. Друзьям и соседям отправляй `/invite`.
 
@@ -71,6 +87,8 @@ npm test   # PGlite (настоящий Postgres в памяти) + заглуш
 |---|---|
 | `api/telegram.js` | webhook Telegram (Vercel) |
 | `api/setup.js` | одноразовая настройка webhook, команд и таблиц |
+| `api/remind.js` | напоминания перед отключением по запросу планировщика (Vercel) |
+| `lib/reminders.js` | напоминания: начало отключений по графику, «за N минут» без повторов |
 | `lib/bot.js` | логика диалога и доступа |
 | `checker/index.js` | проверка источников и рассылка (GitHub Actions) |
 | `lib/sources/dtek.js`, `dtek-address.js` | ДТЕК: график и поиск дома |

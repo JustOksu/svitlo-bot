@@ -146,6 +146,41 @@ await db.saveAddress({ chatId: 333, provider: 'dtek', city: 'м. Одеса', st
 await bot.handleUpdate(msg(FRIEND, '/stop'));
 assert.equal(await db.getAddress(333), null);
 
+// /remind: по желанию, несколько вариантов, включить/выключить
+await bot.handleUpdate(msg(FRIEND, '/remind'));
+let remind = last(333);
+assert.match(remind.text, /Напоминание перед отключением[\s\S]*Сейчас: <b>выключены<\/b>[\s\S]*Сначала выбери подгруппу/);
+assert.deepEqual(remind.extra.reply_markup.inline_keyboard[0].map((b) => b.callback_data), ['r:15', 'r:30', 'r:45', 'r:60']);
+assert.deepEqual(remind.extra.reply_markup.inline_keyboard[1].map((b) => b.callback_data), ['r:done'], 'нечего выключать');
+await bot.handleUpdate(click(FRIEND, 'r:60'));
+await bot.handleUpdate(click(FRIEND, 'r:15'));
+assert.deepEqual((await db.getUser(333)).reminders, [15, 60]);
+remind = tg.sent.filter((m) => m.type === 'edit' && m.chatId === 333).at(-1);
+assert.deepEqual(remind.extra.reply_markup.inline_keyboard[0].map((b) => b.text), ['✅ 15 мин', '30 мин', '45 мин', '✅ 60 мин']);
+assert.match(remind.text, /Сейчас: <b>за 15, 60 мин<\/b>/);
+assert.equal(remind.extra.reply_markup.inline_keyboard[1][0].callback_data, 'r:off');
+await bot.handleUpdate(click(FRIEND, 'r:15')); // повторное нажатие выключает
+assert.deepEqual((await db.getUser(333)).reminders, [60]);
+await bot.handleUpdate(click(FRIEND, 'r:done'));
+assert.match(tg.sent.filter((m) => m.type === 'edit').at(-1).text, /Напоминания включены: <b>за 60 мин<\/b>/);
+await bot.handleUpdate(click(FRIEND, 'r:off'));
+assert.deepEqual((await db.getUser(333)).reminders, []);
+await bot.handleUpdate(click(FRIEND, 'r:999'));
+assert.deepEqual((await db.getUser(333)).reminders, [], 'чужое значение не сохраняется');
+// Кнопка из объявления открывает экран настроек
+await bot.handleUpdate(click(FRIEND, 'r:menu'));
+assert.match(tg.sent.filter((m) => m.type === 'edit').at(-1).text, /Напоминание перед отключением/);
+// После выбора подгруппы «Готово» подсказывает /remind; /stop выключает напоминания
+await bot.handleUpdate(click(FRIEND, 'g:dtek:6.2'));
+await bot.handleUpdate(click(FRIEND, 'done'));
+assert.match(tg.sent.filter((m) => m.type === 'edit').at(-1).text, /Напомнить за 15–60 минут[\s\S]*\/remind/);
+await bot.handleUpdate(click(FRIEND, 'r:30'));
+await bot.handleUpdate(click(FRIEND, 'done'));
+assert.doesNotMatch(tg.sent.filter((m) => m.type === 'edit').at(-1).text, /\/remind/, 'напоминания уже включены — без подсказки');
+await bot.handleUpdate(msg(FRIEND, '/stop'));
+assert.deepEqual((await db.getUser(333)).reminders, []);
+assert.match(last(333).text, /напоминаний/);
+
 // Группы и чужие чаты игнорируются; кривые callback не ломают
 await bot.handleUpdate({ message: { from: FRIEND, chat: { id: -100, type: 'group' }, text: '/start' } });
 await bot.handleUpdate(click(FRIEND, 'g:dtek:9.9'));

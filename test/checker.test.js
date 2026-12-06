@@ -5,7 +5,7 @@ import { runCheck } from '../checker/index.js';
 import { intervalsToSlots } from '../lib/schedule.js';
 
 const db = await memoryDb();
-const now = new Date('2026-12-06T14:52:00+02:00');
+let now = new Date('2026-12-06T14:52:00+02:00');
 const TODAY = '2026-12-06';
 const TOMORROW = '2026-12-07';
 const quiet = { log() {}, error() {} };
@@ -48,6 +48,7 @@ const sources = {
 };
 const render = async () => Buffer.from('png');
 const run = (tg) => runCheck({ db, tg, sources, render, config, now, log: quiet });
+const ANNOUNCE = /Новое в боте: напоминание перед отключением/;
 
 // 1) Первый прогон: база пустая → подписчики ДТЕК 6.2 получают график; ЦЕК без отключений молчит; админу — «адрес найден»
 let tg = fakeTelegram();
@@ -60,6 +61,10 @@ assert.match(photos[0].caption, /ДТЕК Одеса, подгруппа <b>6.2<
 assert.ok(tg.byChat(111).some((m) => /Адрес найден[\s\S]*Тестового Петра, 12\/4[\s\S]*6.2/.test(m.text)));
 assert.equal((await db.getAddress(111)).street, 'вул. Петра Тестового', 'адрес из DTEK_* перенесён в базу как адрес админа');
 assert.equal((await db.getAddress(111)).state.found.queue, '6.2');
+// Объявление о напоминаниях — один раз всем активным, с кнопкой настройки
+const announced = tg.sent.filter((m) => ANNOUNCE.test(m.text || ''));
+assert.deepEqual(announced.map((m) => m.chatId).sort(), [111, 222, 333], 'pending-пользователь объявление не получает');
+assert.equal(announced[0].extra.reply_markup.inline_keyboard[0][0].callback_data, 'r:menu');
 
 // 2) Ничего не поменялось → тишина
 tg = fakeTelegram();
@@ -164,6 +169,19 @@ dnemHomes = { 'вул. Січеславська': { home: calm } };
 tg = fakeTelegram();
 await run(tg);
 assert.match(tg.byChat(555)[0].text, /💡/);
+
+// 9) Напоминание перед отключением: 111 подписан на ДТЕК Дніпро 4.2 (18:00–21:00) и выбрал «за 60 минут»
+await db.setReminders(111, [60]);
+now = new Date('2026-12-06T16:50:00+02:00');
+tg = fakeTelegram();
+const r9 = await run(tg);
+assert.equal(r9.reminders, 0, 'за 70 минут — рано');
+now = new Date('2026-12-06T17:10:00+02:00');
+tg = fakeTelegram();
+const r10 = await run(tg);
+assert.equal(r10.reminders, 1);
+assert.match(tg.byChat(111)[0].text, /Через 50 мин отключение[\s\S]*ДТЕК Дніпро, подгруппа <b>4\.2<\/b>: 🔴 18:00–21:00/);
+assert.equal(tg.sent.filter((m) => ANNOUNCE.test(m.text || '')).length, 0, 'объявление повторно не уходит');
 
 // Админ удалил адрес из DTEK_* через бота — повторно из переменных он не создаётся
 await db.deleteAddress(111);
