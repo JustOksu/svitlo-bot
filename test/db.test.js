@@ -34,6 +34,21 @@ assert.deepEqual((await db.getStoredDays('dtek', '6.2', '2026-12-07')).map((r) =
 await db.pruneDays('2026-12-07');
 assert.equal((await db.getStoredDays('dtek', '6.2', '2000-01-01')).length, 1);
 
+// Адреса: сохранение, смена со сбросом состояния, только активные пользователи
+await db.saveAddress({ chatId: 1, provider: 'dtek', city: 'м. Одеса', street: 'вул. Тестова', house: '1' });
+await db.setAddressState(1, { announced: true, found: { queue: '6.2' } });
+assert.equal((await db.getAddress(1)).state.found.queue, '6.2');
+await db.saveAddress({ chatId: 1, provider: 'dtek_dnem', city: 'м. Дніпро', street: 'вул. Тестова', house: '2' });
+assert.deepEqual((await db.getAddress(1)).state, {}, 'новый адрес — состояние с нуля');
+await db.saveAddress({ chatId: 3, provider: 'dtek', city: 'м. Одеса', street: 'вул. Тестова', house: '3' });
+assert.deepEqual((await db.activeAddresses()).map((a) => Number(a.chat_id)), [1], 'адреса pending-пользователей не проверяются');
+assert.equal(await db.deleteAddress(3), true);
+assert.equal(await db.deleteAddress(3), false);
+await db.setDraft(2, { step: 'street', provider: 'dtek', city: 'м. Одеса' });
+assert.deepEqual((await db.getUser(2)).draft, { step: 'street', provider: 'dtek', city: 'м. Одеса' });
+await db.setDraft(2, null);
+assert.equal((await db.getUser(2)).draft, null);
+
 await db.setMeta('x', { a: 1 });
 assert.deepEqual(await db.getMeta('x'), { a: 1 });
 assert.equal(await db.getMeta('нет', 'по умолчанию'), 'по умолчанию');

@@ -2,14 +2,15 @@
 // 1) забирает графики ДТЕК Одеса и ДТЕК Дніпро (через браузер) и ЦЕК (обычный запрос) на сегодня и завтра;
 // 2) сравнивает с тем, что лежит в Neon;
 // 3) подписчикам изменившихся подгрупп отправляет картинку + текст;
-// 4) если задан адрес админа — сообщает ему об аварийных/экстренных отключениях по этому дому.
+// 4) по адресам пользователей (/address) сообщает каждому об аварийных/экстренных отключениях по его дому.
+//    Адрес из переменных DTEK_STREET/DTEK_HOUSE один раз переносится в базу как адрес первого админа.
 import * as realDb from '../lib/db.js';
 import { PROVIDERS, GROUPS } from '../lib/providers.js';
 import { diffDays, fingerprint, kyivDate, addDays } from '../lib/schedule.js';
 import { buildCaption, buildOutageText, escapeHtml, addressLabel } from '../lib/message.js';
 import { createTelegram } from '../lib/telegram.js';
 import { parseAdmins } from '../lib/bot.js';
-import { parseOutage } from '../lib/sources/dtek-address.js';
+import { parseOutage, addressKey } from '../lib/sources/dtek-address.js';
 
 const env = process.env;
 
@@ -32,13 +33,24 @@ export async function runCheck({ db = realDb, tg, sources, render, config = read
     for (const a of config.admins) await tg.sendMessage(a, text).catch((e) => log.error('admin:', e.message));
   };
 
+  // ---------- 0. Адреса пользователей: какие дома искать на сайтах ----------
+  await seedEnvAddress({ db, config });
+  const addressRows = await db.activeAddresses();
+  const lookups = {};
+  for (const row of addressRows) {
+    if (!PROVIDERS[row.provider]?.defaultCity) continue;
+    const key = addressKey(row);
+    const list = (lookups[row.provider] ||= []);
+    if (!list.some((a) => a.key === key)) list.push({ key, city: row.city, street: row.street, house: row.house });
+  }
+
   // ---------- 1. Источники ----------
   const results = {};
   for (const providerId of Object.keys(PROVIDERS)) {
     const failKey = `fail:${providerId}`;
     const fail = await db.getMeta(failKey, { count: 0, alerted: false });
     try {
-      results[providerId] = await sources[providerId]({ today, tomorrow, address: config.address });
+      results[providerId] = await sources[providerId]({ today, tomorrow, addresses: lookups[providerId] || [] });
       if (fail.alerted) await notifyAdmins(`✅ ${PROVIDERS[providerId].short}: данные снова получаются.`);
       if (fail.count) await db.setMeta(failKey, { count: 0, alerted: false });
     } catch (err) {
@@ -61,9 +73,10 @@ export async function runCheck({ db = realDb, tg, sources, render, config = read
     }
   }
 
-  // ---------- 3. Адрес админа (ДТЕК) ----------
-  if (config.address && results.dtek) {
-    await checkAddress({ db, config, dtek: results.dtek, notifyAdmins, log });
+  // ---------- 3. Адреса пользователей: аварийные отключения по дому ----------
+  for (const row of addressRows) {
+    const found = results[row.provider]?.homes?.[addressKey(row)];
+    if (found) await checkAddress({ db, tg, row, found, log }); // источник недоступен — молчим до следующей проверки
   }
 
   // ---------- 4. Графики и рассылка ----------
@@ -107,15 +120,44 @@ export async function runCheck({ db = realDb, tg, sources, render, config = read
   return { sent, results };
 }
 
-async function checkAddress({ db, config, dtek, notifyAdmins, log }) {
-  const key = `address:${config.address.city}|${config.address.street}|${config.address.house}`;
-  const state = await db.getMeta(key, { announced: false, errorSent: false, outage: null });
-  if (dtek.home) {
-    const outage = parseOutage(dtek.home.info);
+// Старый адрес из переменных DTEK_* становится адресом первого админа в базе — один раз.
+// Дальше админ меняет его через /address, как все.
+async function seedEnvAddress({ db, config }) {
+  if (!config.address || (await db.getMeta('env-address-seeded'))) return;
+  const admin = config.admins[0];
+  if (!admin || !(await db.getUser(admin))) return; // админ ещё не писал боту — попробуем при следующей проверке
+  if (!(await db.getAddress(admin))) {
+    const { city, street, house } = config.address;
+    const legacy = await db.getMeta(`address:${city}|${street}|${house}`, {});
+    await db.saveAddress({ chatId: admin, provider: 'dtek', city, street, house, state: legacy || {} });
+  }
+  await db.setMeta('env-address-seeded', true);
+}
+
+async function checkAddress({ db, tg, row, found, log }) {
+  const state = { announced: false, errorSent: false, outage: null, ...(row.state || {}) };
+  const chatId = Number(row.chat_id);
+  const send = async (text) => {
+    try {
+      await tg.sendMessage(chatId, text);
+    } catch (err) {
+      log.error(`address ${chatId}: ${err.message}`);
+      if (err.userGone) await db.setUserStatus(chatId, 'gone');
+    }
+  };
+
+  if (found.home) {
+    const home = found.home;
+    const outage = parseOutage(home.info);
+    const queue = (outage.queues[0] || '').replace(/^GPV/, '');
     if (!state.announced) {
-      await notifyAdmins(
-        `📍 <b>Адрес найден на сайте ДТЕК</b>\n${escapeHtml(addressLabel(config.address, dtek.home))}\n` +
-          `Подгруппа: <b>${escapeHtml((outage.queues[0] || '—').replace(/^GPV/, ''))}</b>\nБуду писать об аварийных и экстренных отключениях по этому дому.`,
+      await send(
+        `📍 <b>Адрес найден на сайте ДТЕК</b>
+${escapeHtml(addressLabel(row, home))}
+` +
+          `Подгруппа: <b>${escapeHtml(queue || '—')}</b>${queue ? ' (график подгруппы — /groups)' : ''}
+` +
+          'Буду писать об аварийных и экстренных отключениях по этому дому.',
       );
       state.announced = true;
     }
@@ -123,18 +165,27 @@ async function checkAddress({ db, config, dtek, notifyAdmins, log }) {
     const relevant = outage.active && !outage.bySchedule;
     const wasRelevant = prev?.active && !prev.bySchedule;
     if ((relevant && prev?.fingerprint !== outage.fingerprint) || (!outage.active && wasRelevant)) {
-      await notifyAdmins(buildOutageText({ address: config.address, home: dtek.home, outage, previous: prev }));
+      await send(buildOutageText({ address: row, home, outage, previous: prev }));
     }
     state.outage = outage;
+    state.found = { street: home.street, house: home.house, queue: queue || null };
+    state.error = null;
     state.errorSent = false;
-  } else if (dtek.homeError) {
-    log.error(dtek.homeError);
-    if (!state.errorSent) {
-      await notifyAdmins(`⚠️ Не нашёл адрес на сайте ДТЕК.\n${escapeHtml(dtek.homeError)}`);
-      state.errorSent = true;
+  } else if (found.error) {
+    log.error(`address ${chatId}: ${found.error}`);
+    // Дом уже находили — это сбой сайта, а не ошибка в адресе: не тревожим человека
+    if (!state.found) {
+      state.error = found.error;
+      if (!state.errorSent) {
+        await send(`⚠️ <b>Не нашёл адрес на сайте ДТЕК</b>
+${escapeHtml(found.error)}
+
+Проверь написание и укажи адрес заново: /address`);
+        state.errorSent = true;
+      }
     }
   }
-  await db.setMeta(key, state);
+  await db.setAddressState(chatId, state);
 }
 
 // ---------- запуск из командной строки ----------
@@ -150,8 +201,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       config,
       tg: createTelegram(env.TELEGRAM_BOT_TOKEN),
       sources: {
-        dtek: async ({ address }) => fetchDtek(await getBrowser(), { url: PROVIDERS.dtek.url, address }),
-        dtek_dnem: async () => fetchDtek(await getBrowser(), { url: PROVIDERS.dtek_dnem.url }),
+        dtek: async ({ addresses }) => fetchDtek(await getBrowser(), { url: PROVIDERS.dtek.url, addresses }),
+        dtek_dnem: async ({ addresses }) => fetchDtek(await getBrowser(), { url: PROVIDERS.dtek_dnem.url, addresses }),
         cek: async ({ today, tomorrow }) => fetchCek([today, tomorrow]),
       },
       render: async (payload) => renderSchedulePng(await getBrowser(), payload),

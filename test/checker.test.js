@@ -29,12 +29,21 @@ let cekUnknown = [];
 // ДТЕК Дніпро: пока без подписчиков — рассылки по нему нет
 let dnemDays = allGroups(() => [{ date: TODAY, slots: intervalsToSlots([]) }]);
 let dtekFails = false;
+// Сайт ДТЕК «знает» дом админа (через home) и дома из dnemHomes; остальные адреса — «не найден»
+const NOT_FOUND = { error: 'Адрес не найден на сайте ДТЕК. Пробовал: вул. Неіснуюча' };
+let dnemHomes = {};
+const lookedUp = { dtek: [], dtek_dnem: [] };
 const sources = {
-  dtek: async () => {
+  dtek: async ({ addresses }) => {
+    lookedUp.dtek = addresses;
     if (dtekFails) throw new Error('антибот');
-    return { byGroup: dtekDays, update: '06.12.2026 15:03', home, homeError: null };
+    const homes = Object.fromEntries(addresses.map((a) => [a.key, /Тестового/.test(a.street) ? { home } : NOT_FOUND]));
+    return { byGroup: dtekDays, update: '06.12.2026 15:03', homes };
   },
-  dtek_dnem: async () => ({ byGroup: dnemDays, update: '06.12.2026 15:10' }),
+  dtek_dnem: async ({ addresses }) => {
+    lookedUp.dtek_dnem = addresses;
+    return { byGroup: dnemDays, update: '06.12.2026 15:10', homes: Object.fromEntries(addresses.map((a) => [a.key, dnemHomes[a.street] || NOT_FOUND])) };
+  },
   cek: async () => ({ byGroup: cekDays, unknown: cekUnknown }),
 };
 const render = async () => Buffer.from('png');
@@ -49,6 +58,8 @@ assert.equal(photos[0].photo, '<upload 3 bytes>');
 assert.ok(photos.slice(1).every((p) => p.photo === 'FILE_ID_123'), 'картинка загружается один раз, дальше по file_id');
 assert.match(photos[0].caption, /ДТЕК Одеса, подгруппа <b>6.2<\/b>[\s\S]*🆕[\s\S]*10:00–13:00/);
 assert.ok(tg.byChat(111).some((m) => /Адрес найден[\s\S]*Тестового Петра, 12\/4[\s\S]*6.2/.test(m.text)));
+assert.equal((await db.getAddress(111)).street, 'вул. Петра Тестового', 'адрес из DTEK_* перенесён в базу как адрес админа');
+assert.equal((await db.getAddress(111)).state.found.queue, '6.2');
 
 // 2) Ничего не поменялось → тишина
 tg = fakeTelegram();
@@ -114,4 +125,49 @@ assert.equal(photos.length, 1);
 assert.equal(photos[0].chatId, 111);
 assert.match(photos[0].caption, /ДТЕК Дніпро, подгруппа <b>4.2<\/b>[\s\S]*18:00–21:00/);
 assert.deepEqual(Object.keys(res.results), ['dtek', 'dtek_dnem', 'cek']);
+
+// 8) Адреса пользователей
+await db.upsertUser({ chatId: 555, name: 'u555', username: null, status: 'active' });
+// 222 ошибся в адресе → одно сообщение «не нашёл», при повторе тишина; админу ничего
+await db.saveAddress({ chatId: 222, provider: 'dtek', city: 'м. Одеса', street: 'вул. Неіснуюча', house: '1' });
+tg = fakeTelegram();
+await run(tg);
+await run(tg);
+assert.equal(tg.byChat(222).filter((m) => /Не нашёл адрес/.test(m.text)).length, 1);
+assert.match((await db.getAddress(222)).state.error, /не найден/);
+assert.equal(tg.byChat(111).length, 0);
+
+// 222 исправил адрес на Днепр, сосед 555 указал тот же дом → на сайте ищется один раз, «адрес найден» — обоим
+const calm = { street: 'вул. Січеславська', house: '5', info: { sub_type: '', start_date: '', end_date: '', sub_type_reason: ['GPV2.1'] } };
+dnemHomes = { 'вул. Січеславська': { home: calm } };
+await db.saveAddress({ chatId: 222, provider: 'dtek_dnem', city: 'м. Дніпро', street: 'вул. Січеславська', house: '5' });
+await db.saveAddress({ chatId: 555, provider: 'dtek_dnem', city: 'м. Дніпро', street: 'вул.  Січеславська', house: '5' });
+tg = fakeTelegram();
+await run(tg);
+assert.equal(lookedUp.dtek_dnem.length, 1, 'одинаковые адреса ищутся один раз');
+assert.equal(lookedUp.dtek.length, 1, 'на сайте Одессы ищется только адрес админа');
+for (const id of [222, 555]) assert.match(tg.byChat(id).find((m) => /Адрес найден/.test(m.text)).text, /м\. Дніпро, вул\. Січеславська, 5[\s\S]*2\.1/);
+assert.equal((await db.getAddress(222)).state.error, null, 'ошибка прошлого адреса сброшена');
+
+// Авария по дому в Днепре → 🚨 только этим двоим; снятие → 💡
+dnemHomes = { 'вул. Січеславська': { home: { ...calm, info: { sub_type: 'Аварійне відключення', start_date: '15:20 06.12.2026', end_date: '18:00 06.12.2026', sub_type_reason: ['GPV2.1'] } } } };
+tg = fakeTelegram();
+await run(tg);
+assert.deepEqual([...new Set(tg.sent.map((m) => m.chatId))].sort(), [222, 555]);
+assert.match(tg.byChat(222)[0].text, /🚨[\s\S]*Аварійне[\s\S]*18:00/);
+// Сбой сайта при поиске уже найденного дома не пугает «адрес не найден»
+dnemHomes = {};
+tg = fakeTelegram();
+await run(tg);
+assert.equal(tg.sent.length, 0, 'временная ошибка поиска уже найденного дома — молчим');
+dnemHomes = { 'вул. Січеславська': { home: calm } };
+tg = fakeTelegram();
+await run(tg);
+assert.match(tg.byChat(555)[0].text, /💡/);
+
+// Админ удалил адрес из DTEK_* через бота — повторно из переменных он не создаётся
+await db.deleteAddress(111);
+tg = fakeTelegram();
+await run(tg);
+assert.equal(await db.getAddress(111), null);
 console.log('checker: ok');
