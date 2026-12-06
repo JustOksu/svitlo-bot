@@ -26,12 +26,15 @@ let dtekDays = allGroups((g) => [{ date: TODAY, slots: intervalsToSlots(g === '6
 let home = { street: 'вул. Тестового Петра', house: '12/4', info: { sub_type: '', start_date: '', end_date: '', sub_type_reason: ['GPV6.2'] } };
 let cekDays = allGroups(() => [{ date: TODAY, slots: intervalsToSlots([]) }, { date: TOMORROW, slots: intervalsToSlots([]) }]);
 let cekUnknown = [];
+// ДТЕК Дніпро: пока без подписчиков — рассылки по нему нет
+let dnemDays = allGroups(() => [{ date: TODAY, slots: intervalsToSlots([]) }]);
 let dtekFails = false;
 const sources = {
   dtek: async () => {
     if (dtekFails) throw new Error('антибот');
     return { byGroup: dtekDays, update: '06.12.2026 15:03', home, homeError: null };
   },
+  dtek_dnem: async () => ({ byGroup: dnemDays, update: '06.12.2026 15:10' }),
   cek: async () => ({ byGroup: cekDays, unknown: cekUnknown }),
 };
 const render = async () => Buffer.from('png');
@@ -100,4 +103,15 @@ await run(tg);
 await run(tg);
 assert.equal(tg.sent.filter((m) => /ЦЕК: не смог разобрать/.test(m.text || '')).length, 1);
 assert.equal(tg.sent.filter((m) => m.type === 'photo').length, 0);
+
+// 7) ДТЕК Дніпро: подписчик 4.2 получает свой график, Одеса и ЦЕК не задеты
+await db.toggleSubscription(111, 'dtek_dnem', '4.2');
+dnemDays = allGroups((g) => [{ date: TODAY, slots: intervalsToSlots(g === '4.2' ? [{ from: '18:00', to: '21:00' }] : []) }]);
+tg = fakeTelegram();
+const res = await run(tg);
+photos = tg.sent.filter((m) => m.type === 'photo');
+assert.equal(photos.length, 1);
+assert.equal(photos[0].chatId, 111);
+assert.match(photos[0].caption, /ДТЕК Дніпро, подгруппа <b>4.2<\/b>[\s\S]*18:00–21:00/);
+assert.deepEqual(Object.keys(res.results), ['dtek', 'dtek_dnem', 'cek']);
 console.log('checker: ok');

@@ -1,5 +1,5 @@
 // Проверка графиков (запускается GitHub Actions по расписанию или вручную: node checker/index.js).
-// 1) забирает графики ДТЕК Одеса (через браузер) и ЦЕК (обычный запрос) на сегодня и завтра;
+// 1) забирает графики ДТЕК Одеса и ДТЕК Дніпро (через браузер) и ЦЕК (обычный запрос) на сегодня и завтра;
 // 2) сравнивает с тем, что лежит в Neon;
 // 3) подписчикам изменившихся подгрупп отправляет картинку + текст;
 // 4) если задан адрес админа — сообщает ему об аварийных/экстренных отключениях по этому дому.
@@ -150,7 +150,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       config,
       tg: createTelegram(env.TELEGRAM_BOT_TOKEN),
       sources: {
-        dtek: async ({ address }) => fetchDtek(await getBrowser(), { address }),
+        dtek: async ({ address }) => fetchDtek(await getBrowser(), { url: PROVIDERS.dtek.url, address }),
+        dtek_dnem: async () => fetchDtek(await getBrowser(), { url: PROVIDERS.dtek_dnem.url }),
         cek: async ({ today, tomorrow }) => fetchCek([today, tomorrow]),
       },
       render: async (payload) => renderSchedulePng(await getBrowser(), payload),

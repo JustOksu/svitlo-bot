@@ -14,7 +14,14 @@ const last = (id) => tg.byChat(id).at(-1);
 // Админ сразу активен
 await bot.handleUpdate(msg(ADMIN, '/start'));
 assert.match(tg.byChat(111)[0].text, /\/invite/, 'админ видит админ-команды');
-assert.match(last(111).text, /Выбери компанию/);
+// Первый запуск без подписок: сразу сетка подгрупп ДТЕК Одеса, а не выбор компании
+const firstMenu = last(111);
+assert.match(firstMenu.text, /ДТЕК Одеські електромережі/, 'первый /start сразу открывает ДТЕК');
+assert.equal(firstMenu.extra.reply_markup.inline_keyboard.flat().filter((b) => /^g:dtek:/.test(b.callback_data)).length, 12, 'сразу 12 подгрупп ДТЕК');
+assert.ok(firstMenu.extra.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'menu'), 'можно перейти к другим компаниям');
+// Список компаний: ДТЕК Одеса, ДТЕК Дніпро, ЦЕК
+await bot.handleUpdate(msg(ADMIN, '/groups'));
+assert.deepEqual(last(111).extra.reply_markup.inline_keyboard.map((r) => r[0].callback_data), ['p:dtek', 'p:dtek_dnem', 'p:cek']);
 
 // Незнакомец → запрос админу с кнопками
 await bot.handleUpdate(msg(NEIGHBOR, '/start'));
@@ -57,6 +64,16 @@ await bot.handleUpdate(msg(NEIGHBOR, '/now'));
 assert.match(last(222).text, /ДТЕК Одеса · подгруппа 6.2[\s\S]*ЦЕК · подгруппа 3.1/);
 await bot.handleUpdate(click(NEIGHBOR, 'done'));
 assert.match(tg.sent.at(-1).text, /Слежу за: ДТЕК Одеса 6.2, ЦЕК 3.1/);
+
+// ДТЕК Дніпро: своя сетка и подсказка, подписка встаёт между Одесой и ЦЕК
+await bot.handleUpdate(click(NEIGHBOR, 'p:dtek_dnem'));
+const dnemGrid = tg.sent.filter((m) => m.type === 'edit' && m.chatId === 222).at(-1);
+assert.match(dnemGrid.text, /ДТЕК Дніпровські електромережі[\s\S]*dtek-dnem\.com\.ua/);
+await bot.handleUpdate(click(NEIGHBOR, 'g:dtek_dnem:4.2'));
+assert.match(last(222).text, /ДТЕК Дніпро · подгруппа 4.2[\s\S]*Графика пока нет/);
+// Повторный /start с подписками показывает подписки и список компаний
+await bot.handleUpdate(msg(NEIGHBOR, '/start'));
+assert.match(last(222).text, /Твои подписки:<\/b> ДТЕК Одеса 6.2, ДТЕК Дніпро 4.2, ЦЕК 3.1/);
 
 // Приглашение
 await bot.handleUpdate(msg(ADMIN, '/invite 2'));
