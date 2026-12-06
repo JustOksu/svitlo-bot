@@ -172,7 +172,7 @@ async function seedEnvAddress({ db, config }) {
   if (!config.address || (await db.getMeta('env-address-seeded'))) return;
   const admin = config.admins[0];
   if (!admin || !(await db.getUser(admin))) return; // админ ещё не писал боту — попробуем при следующей проверке
-  if (!(await db.getAddress(admin))) {
+  if (!(await db.getAddresses(admin)).length) {
     const { city, street, house } = config.address;
     const legacy = await db.getMeta(`address:${city}|${street}|${house}`, {});
     await db.saveAddress({ chatId: admin, provider: 'dtek', city, street, house, state: legacy || {} });
@@ -231,7 +231,7 @@ ${escapeHtml(found.error)}
       }
     }
   }
-  await db.setAddressState(chatId, state);
+  await db.setAddressState(chatId, state, row.slot || 1);
 }
 
 // ---------- запуск из командной строки ----------

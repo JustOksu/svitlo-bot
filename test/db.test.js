@@ -53,4 +53,30 @@ await db.setMeta('x', { a: 1 });
 assert.deepEqual(await db.getMeta('x'), { a: 1 });
 assert.equal(await db.getMeta('нет', 'по умолчанию'), 'по умолчанию');
 assert.ok((await db.listUsers()).find((r) => Number(r.chat_id) === 1).subs.includes('dtek:6.2'));
+// Два адреса: номер 1 и 2, удаление по номеру и всех сразу
+await db.saveAddress({ chatId: 1, slot: 2, provider: 'dtek', city: 'м. Одеса', street: 'вул. Друга', house: '5' });
+assert.deepEqual((await db.getAddresses(1)).map((a) => `${a.slot}:${a.street}`), ['1:вул. Тестова', '2:вул. Друга']);
+await db.setAddressState(1, { announced: true }, 2);
+assert.deepEqual((await db.getAddress(1, 1)).state, {}, 'состояние второго адреса не задевает первый');
+assert.equal((await db.activeAddresses()).length, 2);
+assert.equal(await db.deleteAddress(1, 2), true);
+assert.equal((await db.getAddresses(1)).length, 1);
+await db.saveAddress({ chatId: 1, slot: 2, provider: 'dtek', city: 'м. Одеса', street: 'вул. Друга', house: '5' });
+assert.equal(await db.deleteAddress(1), true);
+assert.equal((await db.getAddresses(1)).length, 0, 'без номера — удаляются все');
+
+// Миграция базы из версии с одним адресом (PRIMARY KEY chat_id): адрес сохраняется как №1, можно добавить №2
+const { PGlite } = await import('@electric-sql/pglite');
+const old = new PGlite();
+db.setSqlClient(async (strings, ...values) => (await old.query(strings.reduce((acc, s, i) => acc + s + (i < values.length ? `$${i + 1}` : ''), ''), values)).rows);
+await old.exec(`CREATE TABLE users (chat_id BIGINT PRIMARY KEY, name TEXT, username TEXT, status TEXT NOT NULL DEFAULT 'pending', invited_by TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+  CREATE TABLE addresses (chat_id BIGINT PRIMARY KEY REFERENCES users(chat_id) ON DELETE CASCADE, provider TEXT NOT NULL, city TEXT NOT NULL,
+    street TEXT NOT NULL, house TEXT NOT NULL, state JSONB NOT NULL DEFAULT '{}'::jsonb, updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
+  INSERT INTO users (chat_id, status) VALUES (7, 'active');
+  INSERT INTO addresses (chat_id, provider, city, street, house, state) VALUES (7, 'dtek', 'м. Одеса', 'вул. Стара', '1', '{"announced":true}');`);
+await db.migrate();
+await db.migrate(); // повторно — без ошибок
+assert.deepEqual((await db.getAddress(7)).state, { announced: true }, 'старый адрес на месте как №1');
+await db.saveAddress({ chatId: 7, slot: 2, provider: 'dtek', city: 'м. Одеса', street: 'вул. Нова', house: '2' });
+assert.deepEqual((await db.getAddresses(7)).map((a) => a.slot), [1, 2]);
 console.log('db: ok');

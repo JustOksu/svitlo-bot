@@ -100,7 +100,7 @@ assert.equal((await db.getSubscriptions(333)).length, 0);
 // /address: компания → город кнопкой → улица → дом
 await bot.handleUpdate(msg(FRIEND, '/address'));
 assert.match(last(333).text, /Мой адрес[\s\S]*Выбери компанию/);
-assert.deepEqual(last(333).extra.reply_markup.inline_keyboard.map((r) => r[0].callback_data), ['a:p:dtek', 'a:p:dtek_dnem'], 'ЦЕК адрес не поддерживает');
+assert.deepEqual(last(333).extra.reply_markup.inline_keyboard.map((r) => r[0].callback_data), ['a:p:dtek:1', 'a:p:dtek_dnem:1'], 'ЦЕК адрес не поддерживает');
 await bot.handleUpdate(click(FRIEND, 'a:p:dtek'));
 assert.equal(last(333).extra.reply_markup.inline_keyboard[0][0].text, 'м. Одеса');
 await bot.handleUpdate(click(FRIEND, 'a:city'));
@@ -121,6 +121,30 @@ assert.match(last(333).text, /вул\. Тестового Петра, 12\/4[\s\S
 await bot.handleUpdate(msg(ADMIN, '/users'));
 assert.match(last(111).text, /Друг @friend[^\n]*📍/, 'админ видит, у кого указан адрес');
 
+// Второй адрес: кнопка «Добавить второй адрес» → другой город и компания; первый адрес не трогается
+let addrScreen = last(333);
+assert.equal(addrScreen.extra.reply_markup.inline_keyboard.at(-1)[0].callback_data, 'a:new:2');
+await bot.handleUpdate(click(FRIEND, 'a:new:2'));
+assert.match(tg.sent.filter((m) => m.type === 'edit').at(-1).text, /Второй адрес/);
+await bot.handleUpdate(click(FRIEND, 'a:p:dtek_dnem:2'));
+await bot.handleUpdate(click(FRIEND, 'a:city'));
+await bot.handleUpdate(msg(FRIEND, 'вул. Тестова'));
+await bot.handleUpdate(msg(FRIEND, '7'));
+assert.match(last(333).text, /Адрес сохранён: ДТЕК Дніпро, м\. Дніпро, вул\. Тестова, 7[\s\S]*Изменить или удалить/);
+assert.deepEqual((await db.getAddresses(333)).map((a) => `${a.slot}:${a.provider}:${a.house}`), ['1:dtek:12/4', '2:dtek_dnem:7']);
+await bot.handleUpdate(msg(FRIEND, '/address'));
+addrScreen = last(333);
+assert.match(addrScreen.text, /Мои адреса[\s\S]*1️⃣ ДТЕК Одеса: м\. Одеса, вул\. Тестового Петра, 12\/4[\s\S]*✅[\s\S]*2️⃣ ДТЕК Дніпро: м\. Дніпро, вул\. Тестова, 7[\s\S]*⏳/);
+assert.deepEqual(addrScreen.extra.reply_markup.inline_keyboard.map((r) => r.map((b) => b.callback_data)), [['a:new:1', 'a:del:1'], ['a:new:2', 'a:del:2']], 'третий адрес добавить нельзя');
+// Удалить первый — второй остаётся, и можно снова добавить
+await bot.handleUpdate(click(FRIEND, 'a:del:1'));
+assert.match(tg.sent.filter((m) => m.type === 'edit').at(-1).text, /Остальные адреса/);
+assert.deepEqual((await db.getAddresses(333)).map((a) => a.slot), [2]);
+await bot.handleUpdate(msg(FRIEND, '/address'));
+assert.equal(last(333).extra.reply_markup.inline_keyboard.at(-1)[0].callback_data, 'a:new:1', 'свободный номер — 1');
+await db.deleteAddress(333, 2);
+await db.saveAddress({ chatId: 333, provider: 'dtek', city: 'м. Одеса', street: 'вул. Петра Тестового', house: '12/4', state: { found: { street: 'вул. Тестового Петра', house: '12/4', queue: '6.2' } } });
+
 // Изменить: город текстом («Дніпро» → «м. Дніпро»); команда посреди ввода отменяет его, адрес не трогается
 await bot.handleUpdate(click(FRIEND, 'a:new'));
 await bot.handleUpdate(click(FRIEND, 'a:p:dtek_dnem'));
@@ -135,7 +159,8 @@ await bot.handleUpdate(msg(FRIEND, 'вул. Шкільна'));
 await bot.handleUpdate(msg(FRIEND, 'x'.repeat(30)));
 assert.match(last(333).text, /Не понял[\s\S]*Номер дома/, 'слишком длинный номер дома');
 await bot.handleUpdate(msg(FRIEND, '12а'));
-assert.deepEqual(Object.values(await db.getAddress(333)).slice(1, 5), ['dtek_dnem', 'с. Новоолександрівка', 'вул. Шкільна', '12а']);
+const changed = await db.getAddress(333);
+assert.deepEqual([changed.provider, changed.city, changed.street, changed.house], ['dtek_dnem', 'с. Новоолександрівка', 'вул. Шкільна', '12а']);
 assert.equal((await db.getAddress(333)).state.found, undefined, 'новый адрес проверяется заново');
 // Удалить
 await bot.handleUpdate(click(FRIEND, 'a:del'));

@@ -183,6 +183,19 @@ assert.equal(r10.reminders, 1);
 assert.match(tg.byChat(111)[0].text, /Через 50 мин отключение[\s\S]*ДТЕК Дніпро, подгруппа <b>4\.2<\/b>: 🔴 18:00–21:00/);
 assert.equal(tg.sent.filter((m) => ANNOUNCE.test(m.text || '')).length, 0, 'объявление повторно не уходит');
 
+// 10) Второй адрес: у 555 уже есть дом в Днепре, добавляет дом в Одессе — проверяются оба
+await db.saveAddress({ chatId: 555, slot: 2, provider: 'dtek', city: 'м. Одеса', street: 'вул. Петра Тестового', house: '12/4' });
+tg = fakeTelegram();
+await run(tg);
+assert.equal(tg.byChat(555).length, 1, 'про первый адрес ничего нового');
+assert.match(tg.byChat(555)[0].text, /Адрес найден[\s\S]*м\. Одеса, вул\. Тестового Петра, 12\/4[\s\S]*6\.2/);
+assert.equal((await db.getAddress(555, 2)).state.found.queue, '6.2');
+assert.equal((await db.getAddress(555, 1)).state.found.queue, '2.1', 'состояние первого адреса не перезаписано');
+home = { ...home, info: { sub_type: 'Аварійне відключення', start_date: '17:20 06.12.2026', end_date: '20:00 06.12.2026', sub_type_reason: ['GPV6.2'] } };
+tg = fakeTelegram();
+await run(tg);
+assert.match(tg.byChat(555).find((m) => /🚨/.test(m.text)).text, /Тестового Петра[\s\S]*20:00/, 'авария по второму адресу');
+
 // Админ удалил адрес из DTEK_* через бота — повторно из переменных он не создаётся
 await db.deleteAddress(111);
 tg = fakeTelegram();
