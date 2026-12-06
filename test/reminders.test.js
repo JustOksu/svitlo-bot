@@ -72,4 +72,36 @@ assert.equal((await db.getUser(2)).status, 'gone');
 await db.storeDays('dtek', '6.2', [{ date: '2026-12-06', fingerprint: fp([{ from: '18:00', to: '20:00' }]) }]);
 tg = await run(at('17:50'));
 assert.deepEqual(tg.sent.map((m) => m.chatId).sort(), [1, 5, 6]);
+// Точно ко времени (aheadMin): напоминания, которые наступят до следующей проверки, отмечаются сразу,
+// а отправляются после ожидания — с часами-заглушкой, без настоящего ожидания.
+await db.storeDays('dtek', '6.2', [{ date: '2026-12-06', fingerprint: fp([{ from: '20:00', to: '21:00' }]) }]);
+await db.setReminders(1, [15]);
+await db.setReminders(5, [60]);
+await db.setReminders(6, [30]);
+const runAhead = async (hhmm) => {
+  let fake = at(hhmm);
+  const waits = [];
+  const t = fakeTelegram();
+  const r = await sendReminders({
+    db, tg: t, now: at(hhmm), log: { log() {}, error() {} }, aheadMin: 14,
+    clock: () => fake,
+    sleep: async (ms) => { waits.push(Math.round(ms / 60000)); fake = new Date(fake.getTime() + ms); },
+  });
+  return { t, waits, r };
+};
+// 19:20: у 5 «за 60» уже наступило → сразу; у 6 «за 30» = 19:30 → ждём 10 минут; у 1 «за 15» = 19:45 — за окном
+let ahead = await runAhead('19:20');
+assert.deepEqual(ahead.t.sent.map((m) => m.chatId), [5, 6], 'сначала наступившее, потом запланированное');
+assert.deepEqual(ahead.waits, [10]);
+assert.match(ahead.t.byChat(6)[0].text, /Через 30 мин отключение[\s\S]*20:00–21:00/, 'точное число минут');
+assert.equal(ahead.r.planned, 1);
+// 19:35: «за 15» у 1 = 19:45 → ждём 10 минут; 6 и 5 повторно не получают
+ahead = await runAhead('19:35');
+assert.deepEqual(ahead.t.sent.map((m) => m.chatId), [1]);
+assert.deepEqual(ahead.waits, [10]);
+assert.match(ahead.t.sent[0].text, /Через 15 мин/);
+// 19:50: всё уже отправлено
+ahead = await runAhead('19:50');
+assert.equal(ahead.t.sent.length, 0);
+assert.deepEqual(ahead.waits, []);
 console.log('reminders: ok');

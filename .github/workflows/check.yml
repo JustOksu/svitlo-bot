@@ -2,9 +2,10 @@ name: Проверка графиков
 
 on:
   schedule:
-    # Запасное расписание: GitHub его не гарантирует (откладывает и пропускает запуски, особенно в начале часа).
-    # Основной запуск каждые 10 минут — через cron-job.org и workflow_dispatch (см. README, «Запуск каждые 10 минут»).
-    - cron: '7,17,27,37,47,57 * * * *'
+    # Основной запуск — раз в 15 минут через cron-job.org и workflow_dispatch (README, «Запуск по расписанию»).
+    # Здесь только запасной раз в час: расписание GitHub не гарантировано, а лишние запуски будят базу Neon
+    # и тратят её бесплатный лимит (100 CU-часов в месяц).
+    - cron: '23 * * * *'
   workflow_dispatch: {}       # ручной запуск: кнопка Run workflow или API (cron-job.org)
 
 concurrency:
@@ -14,7 +15,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 22   # до 14 минут checker ждёт, чтобы отправить напоминания точно ко времени
     steps:
       - uses: actions/checkout@v5
 
@@ -48,4 +49,5 @@ jobs:
           DTEK_CITY: ${{ vars.DTEK_CITY }}
           DTEK_STREET: ${{ vars.DTEK_STREET }}
           DTEK_HOUSE: ${{ vars.DTEK_HOUSE }}
+          REMIND_AHEAD_MIN: 14   # следующий запуск через 15 минут — он возьмёт остальные
         run: node checker/index.js

@@ -14,13 +14,11 @@ Telegram ──webhook──▶ Vercel  api/telegram.js   /start, приглаш
                          ▼
                        Neon Postgres   users · subscriptions · invites · schedules · addresses · reminder_log · meta
                          ▲
-cron-job.org ──каждые 10 мин──▶ GitHub Actions  checker/index.js   (+ запасное расписание GitHub)
+cron-job.org ──каждые 15 мин──▶ GitHub Actions  checker/index.js   (+ запасной запуск GitHub раз в час)
    ├─ ДТЕК: dtek-oem.com.ua и dtek-dnem.com.ua в headless-Chromium → DisconSchedule.fact (+ дома пользователей через getHomeNum, одна улица — один запрос)
    ├─ ЦЕК:  cek.dp.ua, POST queue=all&date=… → массивы times1…times12
    ├─ сравнивает с Neon → подписчикам изменившихся подгрупп: картинка + текст
-   └─ напоминания «через N минут отключение» (/remind) по сохранённому графику
-
-cron-job.org ──каждые 1–5 мин──▶ Vercel  api/remind.js   те же напоминания точно по времени (без браузера, только база)
+   └─ напоминания «через N минут отключение» (/remind): наступающие в ближайшие 14 минут checker ждёт и шлёт точно ко времени
 ```
 
 - Картинка для подгруппы загружается в Telegram один раз, остальным подписчикам она уходит по `file_id`.
@@ -60,16 +58,17 @@ cron-job.org ──каждые 1–5 мин──▶ Vercel  api/remind.js   т
 
 Actions → «Проверка графиков» → **Run workflow**. В логе должно быть «Готово: источники dtek, cek…».
 
-### 4а. Запуск каждые 10 минут (cron-job.org)
+### 4а. Запуск по расписанию (cron-job.org)
 Расписание `schedule` в GitHub Actions **не гарантировано**: при нагрузке GitHub откладывает и пропускает запуски (у нового репозитория их может не быть часами). Поэтому проверку запускает внешний бесплатный планировщик:
 
 1. GitHub → **Settings → Developer settings → Fine-grained personal access tokens → Generate new token**: доступ только к репозиторию `svitlo-bot`, права **Actions: Read and write**. Токен никуда, кроме cron-job.org, не вставляй.
 2. [cron-job.org](https://cron-job.org) → **Create cronjob**:
    - URL: `https://api.github.com/repos/<владелец>/svitlo-bot/actions/workflows/check.yml/dispatches`
-   - Schedule: каждые 10 минут
+   - Schedule: каждые 15 минут
    - **Advanced**: Request method `POST`; Headers: `Authorization: Bearer <токен>`, `Accept: application/vnd.github+json`, `Content-Type: application/json`; Request body: `{"ref":"main"}`
    - Успешный ответ GitHub — `204`.
-3. (Для точных напоминаний) второй cronjob: `https://<проект>.vercel.app/api/remind`, метод GET, каждые 1–5 минут. Ключ не нужен: функция только досылает положенные напоминания и ничего не повторяет.
+
+Почему 15, а не 10 минут: бесплатная Neon даёт 100 CU-часов в месяц и засыпает через 5 минут без запросов. Проверка длится ~15 секунд, но база после неё не спит ещё 5 минут: раз в 10 минут это ~98 CU-часов (на грани), раз в 15 — ~65. По той же причине не стоит часто дёргать `/api/remind` (она есть для ручного вызова): база перестанет засыпать.
 
 ### 5. Пользоваться
 Напиши боту /start → выбери компанию → подгруппу. Друзьям и соседям отправляй `/invite`.

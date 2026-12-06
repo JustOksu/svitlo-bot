@@ -22,12 +22,14 @@ export function readConfig() {
     address:
       env.DTEK_STREET && env.DTEK_HOUSE ? { city: env.DTEK_CITY || 'м. Одеса', street: env.DTEK_STREET, house: env.DTEK_HOUSE } : null,
     failAlertAfter: Number(env.FAIL_ALERT_AFTER || 6),
+    // Напоминания, которые наступят в ближайшие N минут, checker ждёт и отправляет точно ко времени (0 — не ждать)
+    remindAheadMin: Number(env.REMIND_AHEAD_MIN || 0),
     chromePath: env.CHROME_PATH || undefined,
   };
 }
 
 // Зависимости передаются снаружи, чтобы checker можно было прогнать в тесте без сети и базы.
-export async function runCheck({ db = realDb, tg, sources, render, config = readConfig(), now = new Date(), log = console }) {
+export async function runCheck({ db = realDb, tg, sources, render, config = readConfig(), now = new Date(), log = console, sleep, clock }) {
   await db.migrate();
   const today = kyivDate(now);
   const tomorrow = addDays(today, 1);
@@ -119,14 +121,16 @@ export async function runCheck({ db = realDb, tg, sources, render, config = read
   }
   await db.pruneDays(addDays(today, -2));
 
-  // ---------- 5. Напоминания перед отключением (/remind) ----------
-  const { reminders } = await sendReminders({ db, tg, now, log }).catch((err) => {
+  // ---------- 5. Разовые объявления о новых функциях ----------
+  await announce({ db, tg, log });
+
+  // ---------- 6. Напоминания перед отключением (/remind) ----------
+  // Последний шаг: напоминания на ближайшие remindAheadMin минут checker дожидается и шлёт точно ко времени.
+  log.log(`Графики обработаны: источники ${Object.keys(results).join(', ') || 'нет'}, отправлено сообщений: ${sent}.`);
+  const { reminders } = await sendReminders({ db, tg, now, log, aheadMin: config.remindAheadMin || 0, sleep, clock }).catch((err) => {
     log.error(`напоминания: ${err.message}`);
     return { reminders: 0 };
   });
-
-  // ---------- 6. Разовые объявления о новых функциях ----------
-  await announce({ db, tg, log });
 
   log.log(`Готово: источники ${Object.keys(results).join(', ') || 'нет'}, отправлено сообщений: ${sent}, напоминаний: ${reminders}.`);
   return { sent, reminders, results };
