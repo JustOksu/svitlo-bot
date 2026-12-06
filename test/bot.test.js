@@ -1,0 +1,88 @@
+// Диалог с ботом: закрытый доступ, одобрение админом, приглашения, выбор подгрупп, /now.
+import assert from 'node:assert/strict';
+import { memoryDb, fakeTelegram, msg, click } from './helpers.js';
+import { createBot } from '../lib/bot.js';
+
+const db = await memoryDb();
+const tg = fakeTelegram();
+const ADMIN = { id: 111, first_name: 'Юрий', username: 'yurii' };
+const NEIGHBOR = { id: 222, first_name: 'Сосед' };
+const FRIEND = { id: 333, first_name: 'Друг', username: 'friend' };
+const bot = createBot({ tg, db, admins: new Set(['111']) });
+const last = (id) => tg.byChat(id).at(-1);
+
+// Админ сразу активен
+await bot.handleUpdate(msg(ADMIN, '/start'));
+assert.match(tg.byChat(111)[0].text, /\/invite/, 'админ видит админ-команды');
+assert.match(last(111).text, /Выбери компанию/);
+
+// Незнакомец → запрос админу с кнопками
+await bot.handleUpdate(msg(NEIGHBOR, '/start'));
+assert.match(last(222).text, /Бот закрытый/);
+const request = last(111);
+assert.match(request.text, /Запрос доступа.*Сосед/s);
+assert.equal(request.extra.reply_markup.inline_keyboard[0][0].callback_data, 'adm:ok:222');
+
+// Повторный /start не спамит админа
+const before = tg.byChat(111).length;
+await bot.handleUpdate(msg(NEIGHBOR, 'привет'));
+assert.equal(tg.byChat(111).length, before, 'повторный запрос админу не уходит');
+
+// Пока не одобрен — кнопки не работают
+await bot.handleUpdate(click(NEIGHBOR, 'g:dtek:6.2'));
+assert.equal(tg.sent.at(-1).text, 'Нет доступа');
+
+// Админ одобряет
+await bot.handleUpdate(click(ADMIN, 'adm:ok:222'));
+assert.equal((await db.getUser(222)).status, 'active');
+assert.match(tg.byChat(222).find((m) => /Привет/.test(m.text)).text, /\/groups/);
+
+// Подписка: компания → подгруппа
+await db.storeDays('dtek', '6.2', [{ date: new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Kyiv' }).format(new Date()), fingerprint: '0'.repeat(20) + '111111' + '0'.repeat(22) }]);
+await db.setMeta('update:dtek', '06.12.2026 15:03');
+await bot.handleUpdate(click(NEIGHBOR, 'p:dtek'));
+const grid = tg.sent.filter((m) => m.type === 'edit' && m.chatId === 222).at(-1);
+assert.equal(grid.extra.reply_markup.inline_keyboard.flat().filter((b) => /^\d\.\d$|✅/.test(b.text)).length, 12, '12 подгрупп');
+await bot.handleUpdate(click(NEIGHBOR, 'g:dtek:6.2'));
+const grid2 = tg.sent.filter((m) => m.type === 'edit' && m.chatId === 222).at(-1);
+assert.ok(grid2.extra.reply_markup.inline_keyboard.flat().some((b) => b.text === '✅ 6.2'), 'галочка на 6.2');
+assert.match(last(222).text, /ДТЕК Одеса · подгруппа 6.2[\s\S]*🔴 10:00–13:00/, 'сразу показан текущий график');
+
+// Вторая компания и подгруппа, /now показывает обе
+await bot.handleUpdate(click(NEIGHBOR, 'menu'));
+await bot.handleUpdate(click(NEIGHBOR, 'p:cek'));
+await bot.handleUpdate(click(NEIGHBOR, 'g:cek:3.1'));
+assert.match(last(222).text, /ЦЕК · подгруппа 3.1[\s\S]*Графика пока нет/);
+await bot.handleUpdate(msg(NEIGHBOR, '/now'));
+assert.match(last(222).text, /ДТЕК Одеса · подгруппа 6.2[\s\S]*ЦЕК · подгруппа 3.1/);
+await bot.handleUpdate(click(NEIGHBOR, 'done'));
+assert.match(tg.sent.at(-1).text, /Слежу за: ДТЕК Одеса 6.2, ЦЕК 3.1/);
+
+// Приглашение
+await bot.handleUpdate(msg(ADMIN, '/invite 2'));
+const link = last(111).text.match(/https:\/\/t\.me\/svitlo_test_bot\?start=(\S+)/);
+assert.ok(link, 'ссылка-приглашение');
+await bot.handleUpdate(msg(FRIEND, `/start ${link[1]}`));
+assert.equal((await db.getUser(333)).status, 'active', 'вход по приглашению');
+assert.match(last(111).text, /По приглашению зашёл Друг/);
+
+// Список пользователей и блокировка
+await bot.handleUpdate(msg(ADMIN, '/users'));
+assert.match(last(111).text, /Пользователи \(3\)[\s\S]*Сосед[\s\S]*dtek:6.2/);
+await bot.handleUpdate(msg(ADMIN, '/block 222'));
+assert.equal((await db.getUser(222)).status, 'blocked');
+assert.equal((await db.getSubscriptions(222)).length, 0, 'у заблокированного подписки сняты');
+await bot.handleUpdate(msg(NEIGHBOR, '/start'));
+assert.equal(last(222).text, 'Доступ к боту закрыт.');
+
+// /stop
+await bot.handleUpdate(click(FRIEND, 'g:dtek:1.1'));
+await bot.handleUpdate(msg(FRIEND, '/stop'));
+assert.equal((await db.getSubscriptions(333)).length, 0);
+
+// Группы и чужие чаты игнорируются; кривые callback не ломают
+await bot.handleUpdate({ message: { from: FRIEND, chat: { id: -100, type: 'group' }, text: '/start' } });
+await bot.handleUpdate(click(FRIEND, 'g:dtek:9.9'));
+await bot.handleUpdate(click(FRIEND, 'adm:ok:333'));
+assert.equal((await db.getUser(333)).status, 'active');
+console.log('bot: ok');

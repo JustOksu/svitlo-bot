@@ -1,0 +1,49 @@
+name: Проверка графиков
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'   # GitHub запускает с задержкой в несколько минут — это нормально
+  workflow_dispatch: {}       # ручной запуск кнопкой Run workflow
+
+concurrency:
+  group: svitlo-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Кэш браузера Playwright
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Установка Chromium
+        if: steps.pw-cache.outputs.cache-hit != 'true'
+        run: npx playwright install --with-deps chromium
+
+      - name: Системные библиотеки Chromium
+        if: steps.pw-cache.outputs.cache-hit == 'true'
+        run: npx playwright install-deps chromium
+
+      - name: Проверить графики и разослать изменения
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          ADMIN_CHAT_IDS: ${{ secrets.ADMIN_CHAT_IDS }}
+          DTEK_CITY: ${{ vars.DTEK_CITY }}
+          DTEK_STREET: ${{ vars.DTEK_STREET }}
+          DTEK_HOUSE: ${{ vars.DTEK_HOUSE }}
+        run: node checker/index.js

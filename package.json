@@ -1,0 +1,25 @@
+{
+  "name": "svitlo-bot",
+  "version": "2.0.0",
+  "description": "Telegram-бот: изменения графиков отключений ДТЕК Одеса и ЦЕК по подгруппам, доступ по приглашению",
+  "directories": {
+    "lib": "lib",
+    "test": "test"
+  },
+  "scripts": {
+    "check": "node checker/index.js",
+    "test": "node test/run.js"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@neondatabase/serverless": "^1.2.2",
+    "playwright": "^1.65.2"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.1"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  }
+}
