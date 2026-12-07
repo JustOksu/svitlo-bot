@@ -19,6 +19,7 @@ await db.toggleSubscription(222, 'dtek', '6.2');
 await db.toggleSubscription(333, 'dtek', '6.2');
 await db.toggleSubscription(444, 'dtek', '6.2'); // pending — не получает
 await db.toggleSubscription(222, 'cek', '1.1');
+await db.setTheme(333, 'light'); // 333 выбрал светлую картинку (/theme), остальные — тёмная по умолчанию
 
 // Данные как на настоящем сайте ДТЕК 06.12 (6.2: 10:00–13:00), остальные подгруппы без отключений
 const allGroups = (slotsFor) => Object.fromEntries(['1.1', '1.2', '2.1', '2.2', '3.1', '3.2', '4.1', '4.2', '5.1', '5.2', '6.1', '6.2'].map((g) => [g, slotsFor(g)]));
@@ -46,7 +47,11 @@ const sources = {
   },
   cek: async () => ({ byGroup: cekDays, unknown: cekUnknown }),
 };
-const render = async () => Buffer.from('png');
+const rendered = []; // что рисовалось: send|cache:подгруппа:тема
+const render = async (p) => {
+  rendered.push(`${p.changed.length ? 'send' : 'cache'}:${p.group}:${p.theme}`);
+  return Buffer.from('png');
+};
 const run = (tg) => runCheck({ db, tg, sources, render, config, now, log: quiet });
 // Уведомления подписчикам (без тихой загрузки картинки для /now админу)
 const notifications = (t) => t.sent.filter((m) => m.type === 'photo' && !m.extra?.disable_notification);
@@ -58,22 +63,30 @@ await run(tg);
 let photos = notifications(tg);
 assert.deepEqual(photos.map((p) => p.chatId).sort(), [111, 222, 333]);
 assert.equal(photos[0].photo, '<upload 3 bytes>');
-assert.ok(photos.slice(1).every((p) => p.photo === 'FILE_ID_123'), 'картинка загружается один раз, дальше по file_id');
+assert.deepEqual(photos.map((p) => `${p.chatId}:${p.photo}`), ['111:<upload 3 bytes>', '222:FILE_ID_123', '333:<upload 3 bytes>'],
+  'картинка каждой темы загружается один раз, дальше по file_id; у 333 — своя, светлая');
+assert.deepEqual(rendered.filter((r) => r.startsWith('send:')), ['send:6.2:dark', 'send:6.2:light']);
 assert.match(photos[0].caption, /ДТЕК Одеса, подгруппа <b>6.2<\/b>[\s\S]*🆕[\s\S]*10:00–13:00/);
 assert.ok(tg.byChat(111).some((m) => /Адрес найден[\s\S]*Тестового Петра, 12\/4[\s\S]*6.2/.test(m.text)));
 assert.equal((await db.getAddress(111)).street, 'вул. Петра Тестового', 'адрес из DTEK_* перенесён в базу как адрес админа');
 assert.equal((await db.getAddress(111)).state.found.queue, '6.2');
 // Чистая картинка для /now: тихо админу и сразу удалена; file_id сохранён для подгрупп с подписчиками
 const silent = tg.sent.filter((m) => m.type === 'photo' && m.extra?.disable_notification);
-assert.equal(silent.length, 2, 'ДТЕК 6.2 и ЦЕК 1.1 — у них есть подписчики');
+assert.equal(silent.length, 4, 'ДТЕК 6.2 и ЦЕК 1.1 (у них есть подписчики), каждая в двух темах');
+assert.deepEqual(rendered.filter((r) => r.startsWith('cache:')).sort(), ['cache:1.1:dark', 'cache:1.1:light', 'cache:6.2:dark', 'cache:6.2:light']);
 assert.ok(silent.every((m) => m.chatId === '111' && m.caption === undefined));
-assert.equal(tg.sent.filter((m) => m.type === 'delete').length, 2, 'тихие сообщения удалены');
-assert.equal((await db.getMeta('photo:dtek:6.2')).fileId, 'FILE_ID_123');
-assert.equal(await db.getMeta('photo:dtek:1.1'), null, 'без подписчиков картинку не готовим');
+assert.equal(tg.sent.filter((m) => m.type === 'delete').length, 4, 'тихие сообщения удалены');
+assert.equal((await db.getMeta('photo:dtek:6.2:dark')).fileId, 'FILE_ID_123');
+assert.equal((await db.getMeta('photo:dtek:6.2:light')).fileId, 'FILE_ID_123');
+assert.equal(await db.getMeta('photo:dtek:1.1:dark'), null, 'без подписчиков картинку не готовим');
 // Объявление о напоминаниях — один раз всем активным, с кнопкой настройки
 const announced = tg.sent.filter((m) => ANNOUNCE.test(m.text || ''));
 assert.deepEqual(announced.map((m) => m.chatId).sort(), [111, 222, 333], 'pending-пользователь объявление не получает');
 assert.equal(announced[0].extra.reply_markup.inline_keyboard[0][0].callback_data, 'r:menu');
+// Объявление о тёмной теме — тоже один раз всем активным, с кнопками выбора темы
+const themeNews = tg.sent.filter((m) => /Новое в боте: тёмная тема графиков/.test(m.text || ''));
+assert.deepEqual(themeNews.map((m) => m.chatId).sort(), [111, 222, 333]);
+assert.deepEqual(themeNews[0].extra.reply_markup.inline_keyboard[0].map((b) => b.callback_data), ['t:dark', 't:light']);
 
 // 2) Ничего не поменялось → тишина
 tg = fakeTelegram();
@@ -92,8 +105,8 @@ photos = notifications(tg);
 assert.deepEqual(photos.map((p) => `${p.chatId}:${/ЦЕК/.test(p.caption) ? 'cek' : 'dtek'}`).sort(), ['111:dtek', '222:cek', '222:dtek']);
 assert.match(photos.find((p) => /ДТЕК/.test(p.caption)).caption, /пн, 07.12<\/b> 🆕[\s\S]*16:00–19:30/);
 assert.equal((await db.getUser(333)).status, 'gone', 'заблокировавший бота помечен и больше не получает');
-assert.match((await db.getMeta('photo:dtek:6.2')).key, new RegExp(`${TOMORROW}:`), 'график изменился — картинка для /now перерисована');
-assert.equal(tg.sent.filter((m) => m.type === 'photo' && m.extra?.disable_notification).length, 2);
+assert.match((await db.getMeta('photo:dtek:6.2:dark')).key, new RegExp(`${TOMORROW}:`), 'график изменился — картинка для /now перерисована');
+assert.equal(tg.sent.filter((m) => m.type === 'photo' && m.extra?.disable_notification).length, 4);
 
 // 4) Аварийное отключение по адресу → админу; потом сдвиг прогноза; потом снятие
 home = { ...home, info: { sub_type: 'Екстренні відключення (Аварійне без застосування графіку погодинних відключень)', start_date: '14:05 06.12.2026', end_date: '17:00 06.12.2026', sub_type_reason: ['GPV6.2'] } };

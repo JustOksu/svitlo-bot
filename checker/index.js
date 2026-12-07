@@ -5,6 +5,7 @@
 // 4) по адресам пользователей (/address) сообщает каждому об аварийных/экстренных отключениях по его дому.
 //    Адрес из секретов DTEK_STREET/DTEK_HOUSE один раз переносится в базу как адрес первого админа.
 // 5) напоминает за 15–60 минут до отключения тем, кто включил /remind; 6) разовые объявления о новых функциях.
+//    Картинка рисуется в теме пользователя (/theme): тёмная по умолчанию или светлая.
 import * as realDb from '../lib/db.js';
 import { PROVIDERS, GROUPS } from '../lib/providers.js';
 import { diffDays, fingerprint, kyivDate, addDays, daysKey } from '../lib/schedule.js';
@@ -13,6 +14,7 @@ import { createTelegram } from '../lib/telegram.js';
 import { parseAdmins } from '../lib/bot.js';
 import { parseOutage, addressKey } from '../lib/sources/dtek-address.js';
 import { sendReminders } from '../lib/reminders.js';
+import { THEMES, themeOf } from '../lib/render.js';
 
 const env = process.env;
 
@@ -85,7 +87,10 @@ export async function runCheck({ db = realDb, tg, sources, render, config = read
 
   // ---------- 4. Графики и рассылка ----------
   const subscribers = new Map(
-    (await db.activeSubscriptionGroups()).map((r) => [`${r.provider}:${r.grp}`, r.chat_ids.map(Number)]),
+    (await db.activeSubscriptionGroups()).map((r) => [
+      `${r.provider}:${r.grp}`,
+      r.chat_ids.map((id, i) => ({ chatId: Number(id), theme: themeOf(r.themes?.[i]) })),
+    ]),
   );
   let sent = 0;
   for (const [providerId, result] of Object.entries(results)) {
@@ -98,25 +103,26 @@ export async function runCheck({ db = realDb, tg, sources, render, config = read
       if (!days.length) continue;
       const saved = Object.fromEntries((await db.getStoredDays(providerId, grp, today)).map((r) => [r.day, r.fingerprint]));
       const changed = diffDays(days, saved, provider);
-      const chatIds = subscribers.get(`${providerId}:${grp}`) || [];
+      const subs = subscribers.get(`${providerId}:${grp}`) || [];
 
-      if (changed.length && chatIds.length) {
+      if (changed.length && subs.length) {
         const payload = { provider, group: grp, days, changed, update: result.update };
         const caption = buildCaption(payload);
-        let photo = await render(payload);
-        for (const chatId of chatIds) {
+        const photos = {}; // картинка в каждой нужной теме рисуется один раз
+        for (const { chatId, theme } of subs) {
           try {
-            const msg = await tg.sendPhoto(chatId, photo, caption);
-            if (typeof photo !== 'string' && msg?.photo?.length) photo = msg.photo[msg.photo.length - 1].file_id; // дальше без повторной загрузки
+            photos[theme] ??= await render({ ...payload, theme });
+            const msg = await tg.sendPhoto(chatId, photos[theme], caption);
+            if (typeof photos[theme] !== 'string' && msg?.photo?.length) photos[theme] = msg.photo[msg.photo.length - 1].file_id; // дальше без повторной загрузки
             sent++;
           } catch (err) {
             log.error(`send ${chatId}: ${err.message}`);
             if (err.userGone) await db.setUserStatus(chatId, 'gone');
           }
         }
-        log.log(`${provider.short} ${grp}: изменились ${changed.map((d) => d.date).join(', ')} → ${chatIds.length} подписчикам`);
+        log.log(`${provider.short} ${grp}: изменились ${changed.map((d) => d.date).join(', ')} → ${subs.length} подписчикам`);
       }
-      if (chatIds.length) await cachePhoto({ db, tg, render, config, log, providerId, provider, grp, days });
+      if (subs.length) await cachePhoto({ db, tg, render, config, log, providerId, provider, grp, days });
       await db.storeDays(providerId, grp, days);
     }
   }
@@ -141,20 +147,23 @@ export async function runCheck({ db = realDb, tg, sources, render, config = read
 // Чистая картинка (без пометок «новый/изменён» и времени обновления) один раз загружается в Telegram —
 // тихим сообщением первому админу, которое сразу удаляется (file_id после удаления остаётся рабочим).
 // Перерисовывается, только когда график подгруппы изменился или сменились сутки.
+// Готовятся обе темы (/theme), чтобы после переключения темы /now сразу показывал картинку.
 async function cachePhoto({ db, tg, render, config, log, providerId, provider, grp, days }) {
-  const metaKey = `photo:${providerId}:${grp}`;
   const key = daysKey(days);
-  if ((await db.getMeta(metaKey))?.key === key) return;
   const admin = config.admins[0];
   if (!admin) return;
-  try {
-    const png = await render({ provider, group: grp, days, changed: [], update: null });
-    const msg = await tg.sendPhoto(admin, png, undefined, { disable_notification: true });
-    if (msg?.message_id) await tg.deleteMessage(admin, msg.message_id).catch(() => {});
-    const fileId = msg?.photo?.at(-1)?.file_id;
-    if (fileId) await db.setMeta(metaKey, { key, fileId });
-  } catch (err) {
-    log.error(`картинка ${providerId} ${grp}: ${err.message}`);
+  for (const theme of THEMES) {
+    const metaKey = `photo:${providerId}:${grp}:${theme}`;
+    if ((await db.getMeta(metaKey))?.key === key) continue;
+    try {
+      const png = await render({ provider, group: grp, days, changed: [], update: null, theme });
+      const msg = await tg.sendPhoto(admin, png, undefined, { disable_notification: true });
+      if (msg?.message_id) await tg.deleteMessage(admin, msg.message_id).catch(() => {});
+      const fileId = msg?.photo?.at(-1)?.file_id;
+      if (fileId) await db.setMeta(metaKey, { key, fileId });
+    } catch (err) {
+      log.error(`картинка ${providerId} ${grp} ${theme}: ${err.message}`);
+    }
   }
 }
 
@@ -169,6 +178,20 @@ const ANNOUNCEMENTS = [
       'чтобы успеть зарядить телефон, доделать дела и выключить технику.\n\n' +
       'Это по желанию: включить, выбрать время (можно несколько) или выключить — кнопкой ниже или командой /remind.',
     reply_markup: { inline_keyboard: [[{ text: '⏰ Настроить напоминания', callback_data: 'r:menu' }]] },
+  },
+  {
+    id: 'dark-theme',
+    text:
+      '🆕 <b>Новое в боте: тёмная тема графиков</b>\n\n' +
+      'Картинки с графиком теперь в тёмных тонах — легче смотреть вечером и ночью. ' +
+      'Цвета не изменились: 🟩 зелёный — свет есть, 🟥 красный — отключение.\n\n' +
+      'Больше нравилась светлая? Переключить можно в любой момент — кнопкой ниже или командой /theme.',
+    reply_markup: {
+      inline_keyboard: [[
+        { text: '🌙 Оставить тёмную', callback_data: 't:dark' },
+        { text: '☀️ Светлая', callback_data: 't:light' },
+      ]],
+    },
   },
 ];
 

@@ -77,7 +77,9 @@ assert.match(last(222).text, /Твои подписки:<\/b> ДТЕК Одес�
 
 // /now с картинкой: checker сохранил file_id для текущего графика ДТЕК 6.2 → фото с подписью, остальные — текстом
 const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Kyiv' }).format(new Date());
-await db.setMeta('photo:dtek:6.2', { key: `${today}:${'0'.repeat(20) + '111111' + '0'.repeat(22)}`, fileId: 'PHOTO_6_2' });
+const key62 = `${today}:${'0'.repeat(20) + '111111' + '0'.repeat(22)}`;
+await db.setMeta('photo:dtek:6.2:dark', { key: key62, fileId: 'PHOTO_6_2' });
+await db.setMeta('photo:dtek:6.2:light', { key: key62, fileId: 'PHOTO_6_2_LIGHT' });
 let mark = tg.sent.length;
 await bot.handleUpdate(msg(NEIGHBOR, '/now'));
 let nowMsgs = tg.sent.slice(mark);
@@ -85,8 +87,24 @@ assert.deepEqual(nowMsgs.map((m) => m.type), ['photo', 'message']);
 assert.equal(nowMsgs[0].photo, 'PHOTO_6_2');
 assert.match(nowMsgs[0].caption, /ДТЕК Одеса · подгруппа 6\.2[\s\S]*10:00–13:00/);
 assert.match(nowMsgs[1].text, /ДТЕК Дніпро · подгруппа 4\.2[\s\S]*ЦЕК · подгруппа 3\.1/);
+// /theme: по умолчанию тёмная; переключение на светлую → /now шлёт светлую картинку
+await bot.handleUpdate(msg(NEIGHBOR, '/theme'));
+assert.match(last(222).text, /Тема картинки графика[\s\S]*Сейчас: <b>🌙 Тёмная/);
+assert.deepEqual(last(222).extra.reply_markup.inline_keyboard[0].map((b) => b.callback_data), ['t:dark', 't:light']);
+await bot.handleUpdate(click(NEIGHBOR, 't:light'));
+assert.equal(tg.sent.filter((m) => m.type === 'answer').at(-1).text, 'Тема: светлая');
+assert.match(last(222).text, /Сейчас: <b>☀️ Светлая/);
+assert.equal(last(222).extra.reply_markup.inline_keyboard[0][1].text, '✅ ☀️ Светлая');
+assert.equal((await db.getUser(222)).theme, 'light');
+mark = tg.sent.length;
+await bot.handleUpdate(msg(NEIGHBOR, '/now'));
+assert.equal(tg.sent.slice(mark)[0].photo, 'PHOTO_6_2_LIGHT');
+await bot.handleUpdate(click(NEIGHBOR, 't:sepia')); // чужое значение не сохраняется
+assert.equal((await db.getUser(222)).theme, 'light');
+await bot.handleUpdate(click(NEIGHBOR, 't:dark'));
+assert.equal((await db.getUser(222)).theme, 'dark');
 // Картинка от другого графика (устарела) — только текст
-await db.setMeta('photo:dtek:6.2', { key: `${today}:${'1'.repeat(48)}`, fileId: 'OLD' });
+await db.setMeta('photo:dtek:6.2:dark', { key: `${today}:${'1'.repeat(48)}`, fileId: 'OLD' });
 mark = tg.sent.length;
 await bot.handleUpdate(msg(NEIGHBOR, '/now'));
 nowMsgs = tg.sent.slice(mark);
