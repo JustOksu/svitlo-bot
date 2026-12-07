@@ -46,8 +46,8 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           ADMIN_CHAT_IDS: ${{ secrets.ADMIN_CHAT_IDS }}
-          DTEK_CITY: ${{ vars.DTEK_CITY }}
-          DTEK_STREET: ${{ vars.DTEK_STREET }}
-          DTEK_HOUSE: ${{ vars.DTEK_HOUSE }}
+          DTEK_CITY: ${{ secrets.DTEK_CITY }}
+          DTEK_STREET: ${{ secrets.DTEK_STREET }}
+          DTEK_HOUSE: ${{ secrets.DTEK_HOUSE }}
           REMIND_AHEAD_MIN: 14   # следующий запуск через 15 минут — он возьмёт остальные
         run: node checker/index.js

@@ -55,7 +55,7 @@ cron-job.org ──каждые 15 мин──▶ GitHub Actions  checker/index
 ### 4. GitHub Actions
 Репозиторий → **Settings → Secrets and variables → Actions**:
 - **Secrets**: `DATABASE_URL` (тот же, что в Vercel: Storage → Neon → .env.local), `TELEGRAM_BOT_TOKEN`, `ADMIN_CHAT_IDS`.
-- **Variables** (необязательно): `DTEK_STREET`, `DTEK_HOUSE`, `DTEK_CITY` (по умолчанию `м. Одеса`). При первом запуске checker переносит этот адрес в базу как адрес первого админа (только если админ уже написал боту `/start`); дальше адрес меняется через `/address`, переменные можно удалить.
+- **Secrets** (необязательно): `DTEK_STREET`, `DTEK_HOUSE`, `DTEK_CITY` (по умолчанию `м. Одеса`). Именно секреты, а не Variables: в публичном репозитории логи Actions видны всем, а значения Variables печатаются в логе открытым текстом. При первом запуске checker переносит этот адрес в базу как адрес первого админа (только если админ уже написал боту `/start`); дальше адрес меняется через `/address`, секреты можно удалить.
 
 Actions → «Проверка графиков» → **Run workflow**. В логе должно быть «Готово: источники dtek, cek…».
 
