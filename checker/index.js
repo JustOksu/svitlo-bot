@@ -209,10 +209,14 @@ const ANNOUNCEMENTS = [
 async function announce({ db, tg, log }) {
   for (const a of ANNOUNCEMENTS) {
     const key = `announce:${a.id}`;
-    if (await db.getMeta(key)) continue;
-    const ids = await db.activeUserIds();
-    await db.setMeta(key, { at: new Date().toISOString(), users: ids.length });
+    const meta = await db.getMeta(key);
+    if (meta && !meta.retry?.length) continue;
+    // Кому не дошло из-за сбоя сети — повторяем один раз при следующей проверке
+    const ids = meta ? meta.retry.map(Number) : await db.activeUserIds();
+    const record = meta || { at: new Date().toISOString(), users: ids.length };
+    await db.setMeta(key, { ...record, retry: [] });
     let ok = 0;
+    const failed = [];
     for (const chatId of ids) {
       try {
         await tg.sendMessage(chatId, a.text, { reply_markup: a.reply_markup });
@@ -220,9 +224,11 @@ async function announce({ db, tg, log }) {
       } catch (err) {
         log.error(`announce ${chatId}: ${err.message}`);
         if (err.userGone) await db.setUserStatus(chatId, 'gone');
+        else if (!meta) failed.push(chatId);
       }
     }
-    log.log(`Объявление «${a.id}»: отправлено ${ok} из ${ids.length}.`);
+    if (failed.length) await db.setMeta(key, { ...record, retry: failed });
+    log.log(`Объявление «${a.id}»${meta ? ' (повтор)' : ''}: отправлено ${ok} из ${ids.length}.`);
   }
 }
 

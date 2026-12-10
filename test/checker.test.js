@@ -59,6 +59,13 @@ const ANNOUNCE = /Новое в боте: напоминание перед от
 
 // 1) Первый прогон: база пустая → подписчики ДТЕК 6.2 получают график; ЦЕК без отключений молчит; админу — «адрес найден»
 let tg = fakeTelegram();
+// Сбой сети при отправке объявления о сбое пользователю 333 — повторим при следующей проверке
+const FIX_NEWS = /Небольшое обновление бота/;
+const realSend = tg.sendMessage;
+tg.sendMessage = async (chatId, text, extra) => {
+  if (Number(chatId) === 333 && FIX_NEWS.test(text)) throw new Error('fetch failed');
+  return realSend(chatId, text, extra);
+};
 await run(tg);
 let photos = notifications(tg);
 assert.deepEqual(photos.map((p) => p.chatId).sort(), [111, 222, 333]);
@@ -88,7 +95,12 @@ const themeNews = tg.sent.filter((m) => /Новое в боте: тёмная т
 assert.deepEqual(themeNews.map((m) => m.chatId).sort(), [111, 222, 333]);
 assert.deepEqual(themeNews[0].extra.reply_markup.inline_keyboard[0].map((b) => b.callback_data), ['t:dark', 't:light']);
 
-// 2) Ничего не поменялось → тишина
+assert.deepEqual(tg.sent.filter((m) => FIX_NEWS.test(m.text || '')).map((m) => m.chatId).sort(), [111, 222], '333 не дошло из-за сети');
+
+// 2) Ничего не поменялось → тишина, кроме повтора объявления тому, кому оно не дошло
+tg = fakeTelegram();
+await run(tg);
+assert.deepEqual(tg.sent.map((m) => `${m.chatId}:${FIX_NEWS.test(m.text || '')}`), ['333:true'], 'повтор только для 333');
 tg = fakeTelegram();
 await run(tg);
 assert.equal(tg.sent.length, 0, 'без изменений — ни одного сообщения');
