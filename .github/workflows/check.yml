@@ -37,9 +37,17 @@ jobs:
         if: steps.pw-cache.outputs.cache-hit != 'true'
         run: npx playwright install --with-deps chromium
 
+      # Иногда у новой машины GitHub не открывается репозиторий пакетов Ubuntu и apt падает.
+      # Пробуем ещё раз после apt-get update; если не вышло — идём дальше: большинство библиотек
+      # уже есть в образе, и проверка графиков обычно работает и без этого шага.
       - name: Системные библиотеки Chromium
         if: steps.pw-cache.outputs.cache-hit == 'true'
-        run: npx playwright install-deps chromium
+        run: |
+          npx playwright install-deps chromium && exit 0
+          echo "Повтор через 15 секунд…"; sleep 15
+          sudo apt-get update -q || true
+          npx playwright install-deps chromium && exit 0
+          echo "::warning::Не удалось поставить системные библиотеки Chromium, пробую без них"
 
       - name: Проверить графики и разослать изменения
         env:

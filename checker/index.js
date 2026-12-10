@@ -96,6 +96,7 @@ export async function runCheck({ db = realDb, tg, sources, render, config = read
   for (const [providerId, result] of Object.entries(results)) {
     const provider = PROVIDERS[providerId];
     if (result.update) await db.setMeta(`update:${providerId}`, result.update);
+    const changedGroups = []; // для лога: что изменилось на сайте, даже если у подгруппы нет подписчиков
     for (const grp of GROUPS) {
       const days = (result.byGroup[grp] || [])
         .filter((d) => d.date >= today)
@@ -104,6 +105,7 @@ export async function runCheck({ db = realDb, tg, sources, render, config = read
       const saved = Object.fromEntries((await db.getStoredDays(providerId, grp, today)).map((r) => [r.day, r.fingerprint]));
       const changed = diffDays(days, saved, provider);
       const subs = subscribers.get(`${providerId}:${grp}`) || [];
+      if (changed.length) changedGroups.push(`${grp}(${subs.length})`);
 
       if (changed.length && subs.length) {
         const payload = { provider, group: grp, days, changed, update: result.update };
@@ -125,6 +127,7 @@ export async function runCheck({ db = realDb, tg, sources, render, config = read
       if (subs.length) await cachePhoto({ db, tg, render, config, log, providerId, provider, grp, days });
       await db.storeDays(providerId, grp, days);
     }
+    log.log(`${provider.short}: на сайте обновлено ${result.update || '—'}, дни ${Object.values(result.byGroup)[0]?.map((d) => d.date).join(', ') || '—'}; изменились подгруппы (подписчиков): ${changedGroups.join(' ') || 'нет'}`);
   }
   await db.pruneDays(addDays(today, -2));
 
