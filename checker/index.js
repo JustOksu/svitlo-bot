@@ -66,10 +66,27 @@ export async function runCheck({ db = realDb, tg, sources, render, renderOvervie
   }
 
   // Компании, которые бот больше не отслеживает: их подписки и адреса лежат в базе без дела — только для лога
-  for (const [id, name] of Object.entries(REMOVED_PROVIDERS)) {
-    const subs = (await db.activeSubscriptionGroups()).filter((r) => r.provider === id).reduce((n, r) => n + r.chat_ids.length, 0);
-    const addrs = addressRows.filter((r) => r.provider === id).length;
-    if (subs || addrs) log.log(`${name} больше не проверяется; осталось подписок: ${subs}, адресов: ${addrs}`);
+  // Подписчикам убранной компании — одно сообщение, после чего их подписка на неё удаляется
+  // (не дошло из-за сбоя сети — подписка остаётся, повтор при следующей проверке)
+  for (const [id, removed] of Object.entries(REMOVED_PROVIDERS)) {
+    const groupsOf = new Map(); // chatId → [подгруппы]
+    for (const r of await db.activeSubscriptionGroups()) {
+      if (r.provider !== id) continue;
+      for (const chatId of r.chat_ids.map(Number)) groupsOf.set(chatId, [...(groupsOf.get(chatId) || []), r.grp].sort());
+    }
+    let told = 0;
+    for (const [chatId, grps] of groupsOf) {
+      try {
+        await tg.sendMessage(chatId, removedProviderText(removed, grps), { reply_markup: { inline_keyboard: [[{ text: 'Выбрать компанию', callback_data: 'menu' }]] } });
+        told += 1;
+      } catch (err) {
+        log.error(`removed-provider ${chatId}: ${err.message}`);
+        if (!err.userGone) continue;
+        await db.setUserStatus(chatId, 'gone');
+      }
+      await db.deleteProviderSubscriptions(chatId, id);
+    }
+    if (groupsOf.size) log.log(`${removed.short} больше не отслеживается: сообщено подписчикам ${told} из ${groupsOf.size}`);
   }
 
   // ---------- 1. Источники ----------
@@ -228,6 +245,15 @@ async function cacheOverviews({ db, renderOverview, log, results, today }) {
       }
     }
   }
+}
+
+export function removedProviderText(removed, grps) {
+  const which = grps.length > 1 ? `по твоим подгруппам ${grps.join(', ')}` : `по твоей подгруппе ${grps[0]}`;
+  return (
+    `ℹ️ <b>${escapeHtml(removed.short)} больше не отслеживается</b>\n\n` +
+    `Бот перестал проверять графики ${escapeHtml(removed.title)}, поэтому обновления ${which} больше не придут.\n\n` +
+    'Если нужен другой регион, выбери компанию в /groups: сейчас доступны ДТЕК Одеса и ЦЕК (Дніпро та область).'
+  );
 }
 
 // ---------- сайт компании не отвечает: предупреждение подписчикам ----------

@@ -198,6 +198,16 @@ assert.equal(photos[0].chatId, 111);
 assert.match(photos[0].caption, /ДТЕК Одеса, подгруппа <b>4.2<\/b>[\s\S]*18:00–21:00/);
 assert.deepEqual(Object.keys(res.results), ['dtek', 'cek']);
 assert.equal(dnemCalled, 0, 'сайт ДТЕК Дніпро не опрашивается');
+// Подписчику ДТЕК Дніпро — одно сообщение, подписка на неё удалена, подписки на другие компании на месте
+const told = tg.byChat(111).filter((m) => /ДТЕК Дніпро больше не отслеживается/.test(m.text || ''));
+assert.equal(told.length, 1);
+assert.match(told[0].text, /ДТЕК Дніпровські електромережі, поэтому обновления по твоей подгруппе 4\.2 больше не придут[\s\S]*\/groups/);
+assert.equal(told[0].extra.reply_markup.inline_keyboard[0][0].callback_data, 'menu');
+assert.ok(!(await db.getSubscriptions(111)).some((s) => s.provider === 'dtek_dnem'));
+assert.ok((await db.getSubscriptions(111)).some((s) => s.provider === 'dtek' && s.grp === '4.2'));
+tg = fakeTelegram();
+await run(tg);
+assert.ok(!tg.sent.some((m) => /больше не отслеживается/.test(m.text || '')), 'повторно не пишем');
 
 // 8) Адреса пользователей
 await db.upsertUser({ chatId: 555, name: 'u555', username: null, status: 'active' });
