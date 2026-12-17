@@ -1,5 +1,5 @@
 // Проверка графиков (запускается GitHub Actions по расписанию или вручную: node checker/index.js).
-// 1) забирает графики ДТЕК Одеса и ДТЕК Дніпро (через браузер) и ЦЕК (обычный запрос) на сегодня и завтра;
+// 1) забирает графики ДТЕК Одеса (через браузер) и ЦЕК (обычный запрос) на сегодня и завтра;
 // 2) сравнивает с тем, что лежит в Neon;
 // 3) подписчикам изменившихся подгрупп отправляет картинку + текст;
 // 4) по адресам пользователей (/address) сообщает каждому об аварийных/экстренных отключениях по его дому.
@@ -7,7 +7,7 @@
 // 5) напоминает за 15–60 минут до отключения тем, кто включил /remind; 6) разовые объявления о новых функциях.
 //    Картинка рисуется в теме пользователя (/theme): тёмная по умолчанию или светлая.
 import * as realDb from '../lib/db.js';
-import { PROVIDERS, GROUPS } from '../lib/providers.js';
+import { PROVIDERS, GROUPS, REMOVED_PROVIDERS } from '../lib/providers.js';
 import { diffDays, fingerprint, kyivDate, addDays, daysKey } from '../lib/schedule.js';
 import { buildCaption, buildOutageText, escapeHtml, addressLabel } from '../lib/message.js';
 import { createTelegram } from '../lib/telegram.js';
@@ -50,6 +50,13 @@ export async function runCheck({ db = realDb, tg, sources, render, renderOvervie
     const key = addressKey(row);
     const list = (lookups[row.provider] ||= []);
     if (!list.some((a) => a.key === key)) list.push({ key, city: row.city, street: row.street, house: row.house });
+  }
+
+  // Компании, которые бот больше не отслеживает: их подписки и адреса лежат в базе без дела — только для лога
+  for (const [id, name] of Object.entries(REMOVED_PROVIDERS)) {
+    const subs = (await db.activeSubscriptionGroups()).filter((r) => r.provider === id).reduce((n, r) => n + r.chat_ids.length, 0);
+    const addrs = addressRows.filter((r) => r.provider === id).length;
+    if (subs || addrs) log.log(`${name} больше не проверяется; осталось подписок: ${subs}, адресов: ${addrs}`);
   }
 
   // ---------- 1. Источники ----------
@@ -393,7 +400,6 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       tg: createTelegram(env.TELEGRAM_BOT_TOKEN),
       sources: {
         dtek: async ({ addresses }) => fetchDtek(await getBrowser(), { url: PROVIDERS.dtek.url, addresses }),
-        dtek_dnem: async ({ addresses }) => fetchDtek(await getBrowser(), { url: PROVIDERS.dtek_dnem.url, addresses }),
         cek: async ({ today, tomorrow }) => fetchCek([today, tomorrow]),
       },
       render: async (payload) => renderSchedulePng(await getBrowser(), payload),

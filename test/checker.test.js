@@ -27,23 +27,23 @@ let dtekDays = allGroups((g) => [{ date: TODAY, slots: intervalsToSlots(g === '6
 let home = { street: 'вул. Тестового Петра', house: '12/4', info: { sub_type: '', start_date: '', end_date: '', sub_type_reason: ['GPV6.2'] } };
 let cekDays = allGroups(() => [{ date: TODAY, slots: intervalsToSlots([]) }, { date: TOMORROW, slots: intervalsToSlots([]) }]);
 let cekUnknown = [];
-// ДТЕК Дніпро: пока без подписчиков — рассылки по нему нет
-let dnemDays = allGroups(() => [{ date: TODAY, slots: intervalsToSlots([]) }]);
 let dtekFails = false;
-// Сайт ДТЕК «знает» дом админа (через home) и дома из dnemHomes; остальные адреса — «не найден»
+// Сайт ДТЕК «знает» дом админа (через home) и дома из dtekHomes; остальные адреса — «не найден»
 const NOT_FOUND = { error: 'Адрес не найден на сайте ДТЕК. Пробовал: вул. Неіснуюча' };
-let dnemHomes = {};
-const lookedUp = { dtek: [], dtek_dnem: [] };
+let dtekHomes = {};
+const lookedUp = { dtek: [] };
+let dnemCalled = 0;
 const sources = {
   dtek: async ({ addresses }) => {
     lookedUp.dtek = addresses;
     if (dtekFails) throw new Error('антибот');
-    const homes = Object.fromEntries(addresses.map((a) => [a.key, /Тестового/.test(a.street) ? { home } : NOT_FOUND]));
+    const homes = Object.fromEntries(addresses.map((a) => [a.key, dtekHomes[a.street] || (/Тестового/.test(a.street) ? { home } : NOT_FOUND)]));
     return { byGroup: dtekDays, update: '06.12.2026 15:03', homes };
   },
-  dtek_dnem: async ({ addresses }) => {
-    lookedUp.dtek_dnem = addresses;
-    return { byGroup: dnemDays, update: '06.12.2026 15:10', homes: Object.fromEntries(addresses.map((a) => [a.key, dnemHomes[a.street] || NOT_FOUND])) };
+  // ДТЕК Дніпро бот больше не отслеживает — этот источник вызываться не должен
+  dtek_dnem: async () => {
+    dnemCalled += 1;
+    return { byGroup: {}, homes: {} };
   },
   cek: async () => ({ byGroup: cekDays, unknown: cekUnknown }),
 };
@@ -91,7 +91,7 @@ assert.deepEqual(rendered.filter((r) => r.startsWith('cache:')).sort(), ['cache:
 assert.equal((await db.getImagePng('now:dtek:6.2:dark')).toString(), 'png');
 assert.ok(await db.getImageInfo('now:dtek:6.2:light'));
 assert.equal(await db.getImageInfo('now:dtek:1.1:dark'), null, 'без подписчиков картинку не готовим');
-// Сводки «Все графики»: без подсветки и с подсветкой подгрупп пользователей, в их темах; ДТЕК Дніпро без подписчиков — нет
+// Сводки «Все графики»: без подсветки и с подсветкой подгрупп пользователей, в их темах
 assert.deepEqual([...overviews].sort(), [
   `cek:${TODAY}:dark:`, `cek:${TODAY}:dark:1.1`, `cek:${TODAY}:light:`,
   `cek:${TOMORROW}:dark:`, `cek:${TOMORROW}:dark:1.1`, `cek:${TOMORROW}:light:`,
@@ -181,16 +181,19 @@ await run(tg);
 assert.equal(tg.sent.filter((m) => /ЦЕК: не смог разобрать/.test(m.text || '')).length, 1);
 assert.equal(notifications(tg).length, 0);
 
-// 7) ДТЕК Дніпро: подписчик 4.2 получает свой график, Одеса и ЦЕК не задеты
+// 7) ДТЕК Дніпро бот больше не отслеживает: старая подписка остаётся в базе, но сайт не опрашивается и рассылки нет.
+// Тот же админ подписывается на ДТЕК Одеса 4.2 (18:00–21:00) — получает свой график.
 await db.toggleSubscription(111, 'dtek_dnem', '4.2');
-dnemDays = allGroups((g) => [{ date: TODAY, slots: intervalsToSlots(g === '4.2' ? [{ from: '18:00', to: '21:00' }] : []) }]);
+await db.toggleSubscription(111, 'dtek', '4.2');
+dtekDays = { ...dtekDays, '4.2': [{ date: TODAY, slots: intervalsToSlots([{ from: '18:00', to: '21:00' }]) }] };
 tg = fakeTelegram();
 const res = await run(tg);
 photos = notifications(tg);
 assert.equal(photos.length, 1);
 assert.equal(photos[0].chatId, 111);
-assert.match(photos[0].caption, /ДТЕК Дніпро, подгруппа <b>4.2<\/b>[\s\S]*18:00–21:00/);
-assert.deepEqual(Object.keys(res.results), ['dtek', 'dtek_dnem', 'cek']);
+assert.match(photos[0].caption, /ДТЕК Одеса, подгруппа <b>4.2<\/b>[\s\S]*18:00–21:00/);
+assert.deepEqual(Object.keys(res.results), ['dtek', 'cek']);
+assert.equal(dnemCalled, 0, 'сайт ДТЕК Дніпро не опрашивается');
 
 // 8) Адреса пользователей
 await db.upsertUser({ chatId: 555, name: 'u555', username: null, status: 'active' });
@@ -203,35 +206,35 @@ assert.equal(tg.byChat(222).filter((m) => /Не нашёл адрес/.test(m.te
 assert.match((await db.getAddress(222)).state.error, /не найден/);
 assert.equal(tg.byChat(111).length, 0);
 
-// 222 исправил адрес на Днепр, сосед 555 указал тот же дом → на сайте ищется один раз, «адрес найден» — обоим
+// 222 исправил адрес, сосед 555 указал тот же дом → на сайте ищется один раз, «адрес найден» — обоим
 const calm = { street: 'вул. Січеславська', house: '5', info: { sub_type: '', start_date: '', end_date: '', sub_type_reason: ['GPV2.1'] } };
-dnemHomes = { 'вул. Січеславська': { home: calm } };
-await db.saveAddress({ chatId: 222, provider: 'dtek_dnem', city: 'м. Дніпро', street: 'вул. Січеславська', house: '5' });
-await db.saveAddress({ chatId: 555, provider: 'dtek_dnem', city: 'м. Дніпро', street: 'вул.  Січеславська', house: '5' });
+dtekHomes = { 'вул. Січеславська': { home: calm } };
+await db.saveAddress({ chatId: 222, provider: 'dtek', city: 'м. Одеса', street: 'вул. Січеславська', house: '5' });
+await db.saveAddress({ chatId: 555, provider: 'dtek', city: 'м. Одеса', street: 'вул.  Січеславська', house: '5' });
 tg = fakeTelegram();
 await run(tg);
-assert.equal(lookedUp.dtek_dnem.length, 1, 'одинаковые адреса ищутся один раз');
-assert.equal(lookedUp.dtek.length, 1, 'на сайте Одессы ищется только адрес админа');
-for (const id of [222, 555]) assert.match(tg.byChat(id).find((m) => /Адрес найден/.test(m.text)).text, /м\. Дніпро, вул\. Січеславська, 5[\s\S]*2\.1/);
+assert.equal(lookedUp.dtek.length, 2, 'одинаковые адреса ищутся один раз (плюс адрес админа)');
+for (const id of [222, 555]) assert.match(tg.byChat(id).find((m) => /Адрес найден/.test(m.text)).text, /м\. Одеса, вул\. Січеславська, 5[\s\S]*2\.1/);
 assert.equal((await db.getAddress(222)).state.error, null, 'ошибка прошлого адреса сброшена');
 
-// Авария по дому в Днепре → 🚨 только этим двоим; снятие → 💡
-dnemHomes = { 'вул. Січеславська': { home: { ...calm, info: { sub_type: 'Аварійне відключення', start_date: '15:20 06.12.2026', end_date: '18:00 06.12.2026', sub_type_reason: ['GPV2.1'] } } } };
+// Авария по этому дому → 🚨 только этим двоим; снятие → 💡
+dtekHomes = { 'вул. Січеславська': { home: { ...calm, info: { sub_type: 'Аварійне відключення', start_date: '15:20 06.12.2026', end_date: '18:00 06.12.2026', sub_type_reason: ['GPV2.1'] } } } };
 tg = fakeTelegram();
 await run(tg);
 assert.deepEqual([...new Set(tg.sent.map((m) => m.chatId))].sort(), [222, 555]);
 assert.match(tg.byChat(222)[0].text, /🚨[\s\S]*Аварійне[\s\S]*18:00/);
 // Сбой сайта при поиске уже найденного дома не пугает «адрес не найден»
-dnemHomes = {};
+dtekHomes = {};
 tg = fakeTelegram();
 await run(tg);
 assert.equal(tg.sent.length, 0, 'временная ошибка поиска уже найденного дома — молчим');
-dnemHomes = { 'вул. Січеславська': { home: calm } };
+dtekHomes = { 'вул. Січеславська': { home: calm } };
 tg = fakeTelegram();
 await run(tg);
 assert.match(tg.byChat(555)[0].text, /💡/);
 
-// 9) Напоминание перед отключением: 111 подписан на ДТЕК Дніпро 4.2 (18:00–21:00) и выбрал «за 60 минут»
+// 9) Напоминание перед отключением: 111 подписан на ДТЕК Одеса 4.2 (18:00–21:00) и выбрал «за 60 минут»;
+// по старой подписке на ДТЕК Дніпро напоминаний нет
 await db.setReminders(111, [60]);
 now = new Date('2026-12-06T16:50:00+02:00');
 tg = fakeTelegram();
@@ -241,10 +244,10 @@ now = new Date('2026-12-06T17:10:00+02:00');
 tg = fakeTelegram();
 const r10 = await run(tg);
 assert.equal(r10.reminders, 1);
-assert.match(tg.byChat(111)[0].text, /Через 50 мин отключение[\s\S]*ДТЕК Дніпро, подгруппа <b>4\.2<\/b>: 🔴 18:00–21:00/);
+assert.match(tg.byChat(111)[0].text, /Через 50 мин отключение[\s\S]*ДТЕК Одеса, подгруппа <b>4\.2<\/b>: 🔴 18:00–21:00/);
 assert.equal(tg.sent.filter((m) => ANNOUNCE.test(m.text || '')).length, 0, 'объявление повторно не уходит');
 
-// 10) Второй адрес: у 555 уже есть дом в Днепре, добавляет дом в Одессе — проверяются оба
+// 10) Второй адрес: у 555 уже есть один дом, добавляет второй — проверяются оба
 await db.saveAddress({ chatId: 555, slot: 2, provider: 'dtek', city: 'м. Одеса', street: 'вул. Петра Тестового', house: '12/4' });
 tg = fakeTelegram();
 await run(tg);
