@@ -3,6 +3,7 @@
 // Создаёт таблицы в Neon, подключает webhook и меню команд бота. Повторный запуск безопасен.
 import { migrate } from '../lib/db.js';
 import { createTelegram } from '../lib/telegram.js';
+import { BOT_COMMANDS } from '../lib/commands.js';
 
 export default async function handler(req, res) {
   const secret = process.env.WEBHOOK_SECRET;
@@ -13,18 +14,7 @@ export default async function handler(req, res) {
   try {
     await migrate();
     await tg.call('setWebhook', { url, secret_token: secret, allowed_updates: ['message', 'callback_query'], drop_pending_updates: true });
-    await tg.call('setMyCommands', {
-      commands: [
-        { command: 'groups', description: 'Выбрать компанию и подгруппы' },
-        { command: 'now', description: 'Текущий график' },
-        { command: 'all', description: 'Все подгруппы одной картинкой' },
-        { command: 'remind', description: 'Напоминать за 15–60 минут до отключения' },
-        { command: 'theme', description: 'Тёмная или светлая картинка графика' },
-        { command: 'address', description: 'Мои адреса: аварийные отключения по дому' },
-        { command: 'stop', description: 'Отписаться от всего' },
-        { command: 'help', description: 'Помощь' },
-      ],
-    });
+    await tg.call('setMyCommands', { commands: BOT_COMMANDS });
     const me = await tg.getMe();
     res.status(200).json({ ok: true, bot: `@${me.username}`, webhook: url, next: `Напиши боту /start: https://t.me/${me.username}` });
   } catch (err) {

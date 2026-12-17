@@ -73,6 +73,9 @@ tg.sendMessage = async (chatId, text, extra) => {
   return realSend(chatId, text, extra);
 };
 await run(tg);
+// Меню команд бота ставится проверкой (с /all), повторно — только если список изменится
+assert.deepEqual(tg.calls.map((c) => c.method), ['setMyCommands']);
+assert.ok(tg.calls[0].params.commands.some((c) => c.command === 'all'));
 let photos = notifications(tg);
 assert.deepEqual(photos.map((p) => p.chatId).sort(), [111, 222, 333]);
 assert.equal(photos[0].photo, '<upload 3 bytes>');
@@ -113,6 +116,7 @@ assert.deepEqual(tg.sent.filter((m) => FIX_NEWS.test(m.text || '')).map((m) => m
 tg = fakeTelegram();
 await run(tg);
 assert.deepEqual(tg.sent.map((m) => `${m.chatId}:${FIX_NEWS.test(m.text || '')}`), ['333:true'], 'повтор только для 333');
+assert.equal(tg.calls.length, 0, 'меню команд повторно не ставится');
 tg = fakeTelegram();
 await run(tg);
 assert.equal(tg.sent.length, 0, 'без изменений — ни одного сообщения');

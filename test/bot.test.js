@@ -152,9 +152,37 @@ assert.match(last(111).text, /По приглашению зашёл Друг/);
 // Список пользователей и блокировка
 await bot.handleUpdate(msg(ADMIN, '/users'));
 assert.match(last(111).text, /Пользователи \(3\)[\s\S]*Сосед[\s\S]*dtek:6.2/);
+// Кнопки под списком: выгнать каждого, кроме админа; сначала подтверждение, «Отмена» возвращает список
+const usersMsg = last(111);
+assert.deepEqual(usersMsg.extra.reply_markup.inline_keyboard.map((r) => r[0].callback_data), ['adm:ask:222', 'adm:ask:333']);
+await db.saveAddress({ chatId: 222, provider: 'dtek', city: 'м. Одеса', street: 'вул. Тестова', house: '9' });
+await db.setReminders(222, [30]);
+await bot.handleUpdate(click(ADMIN, 'adm:ask:222'));
+let adminEdit = tg.sent.filter((m) => m.type === 'edit' && m.chatId === 111).at(-1);
+assert.match(adminEdit.text, /Выгнать <b>Сосед<\/b> из бота\?/);
+assert.equal((await db.getUser(222)).status, 'active', 'без подтверждения не выгоняем');
+await bot.handleUpdate(click(ADMIN, 'adm:list:0'));
+assert.match(tg.sent.filter((m) => m.type === 'edit' && m.chatId === 111).at(-1).text, /Пользователи \(3\)/);
+await bot.handleUpdate(click(ADMIN, 'adm:kick:222'));
+assert.equal((await db.getUser(222)).status, 'blocked');
+assert.equal((await db.getSubscriptions(222)).length, 0, 'у выгнанного подписки сняты');
+assert.equal(await db.getAddress(222), null, 'адрес удалён');
+assert.deepEqual((await db.getUser(222)).reminders, [], 'напоминания выключены');
+assert.match(last(222).text, /Доступ к боту закрыт/);
+adminEdit = tg.sent.filter((m) => m.type === 'edit' && m.chatId === 111).at(-1);
+assert.match(adminEdit.text, /⛔ Сосед/);
+assert.equal(adminEdit.extra.reply_markup.inline_keyboard[0][0].callback_data, 'adm:back:222', 'выгнанного можно вернуть');
+// Чужой (не админ) кнопками выгнать не может
+await bot.handleUpdate(click(FRIEND, 'adm:kick:111'));
+assert.equal((await db.getUser(111)).status, 'active');
+// /block ID — то же самое командой
+await bot.handleUpdate(click(ADMIN, 'adm:back:222'));
+assert.equal((await db.getUser(222)).status, 'active');
 await bot.handleUpdate(msg(ADMIN, '/block 222'));
 assert.equal((await db.getUser(222)).status, 'blocked');
 assert.equal((await db.getSubscriptions(222)).length, 0, 'у заблокированного подписки сняты');
+await bot.handleUpdate(msg(ADMIN, '/block 111'));
+assert.match(last(111).text, /Админа выгнать нельзя/);
 await bot.handleUpdate(msg(NEIGHBOR, '/start'));
 assert.equal(last(222).text, 'Доступ к боту закрыт.');
 

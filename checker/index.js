@@ -11,6 +11,7 @@ import { PROVIDERS, GROUPS, REMOVED_PROVIDERS } from '../lib/providers.js';
 import { diffDays, fingerprint, kyivDate, addDays, daysKey } from '../lib/schedule.js';
 import { buildCaption, buildOutageText, escapeHtml, addressLabel } from '../lib/message.js';
 import { createTelegram } from '../lib/telegram.js';
+import { BOT_COMMANDS } from '../lib/commands.js';
 import { parseAdmins } from '../lib/bot.js';
 import { parseOutage, addressKey } from '../lib/sources/dtek-address.js';
 import { sendReminders } from '../lib/reminders.js';
@@ -40,6 +41,18 @@ export async function runCheck({ db = realDb, tg, sources, render, renderOvervie
   const notifyAdmins = async (text) => {
     for (const a of config.admins) await tg.sendMessage(a, text).catch((e) => log.error('admin:', e.message));
   };
+
+  // Меню команд бота: обновляется, когда список в lib/commands.js изменился (без ручного /api/setup)
+  const commandsVersion = BOT_COMMANDS.map((c) => `${c.command}:${c.description}`).join('|');
+  if (typeof tg.call === 'function' && (await db.getMeta('commands')) !== commandsVersion) {
+    try {
+      await tg.call('setMyCommands', { commands: BOT_COMMANDS });
+      await db.setMeta('commands', commandsVersion);
+      log.log('Меню команд бота обновлено');
+    } catch (err) {
+      log.error('setMyCommands:', err.message);
+    }
+  }
 
   // ---------- 0. Адреса пользователей: какие дома искать на сайтах ----------
   await seedEnvAddress({ db, config });

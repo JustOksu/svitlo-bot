@@ -23,8 +23,14 @@ export function fakeTelegram({ goneChats = [] } = {}) {
       throw e;
     }
   };
+  const calls = []; // прочие методы Bot API (setMyCommands и т.п.) — отдельно от сообщений
   return {
     sent,
+    calls,
+    async call(method, params = {}) {
+      calls.push({ method, params });
+      return true;
+    },
     byChat: (id) => sent.filter((m) => Number(m.chatId) === Number(id)),
     async sendMessage(chatId, text, extra = {}) {
       check(chatId);
