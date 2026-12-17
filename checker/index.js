@@ -14,7 +14,7 @@ import { createTelegram } from '../lib/telegram.js';
 import { parseAdmins } from '../lib/bot.js';
 import { parseOutage, addressKey } from '../lib/sources/dtek-address.js';
 import { sendReminders } from '../lib/reminders.js';
-import { THEMES, themeOf } from '../lib/render.js';
+import { THEMES, themeOf, nowImageKey, overviewKey } from '../lib/render.js';
 
 const env = process.env;
 
@@ -24,6 +24,8 @@ export function readConfig() {
     address:
       env.DTEK_STREET && env.DTEK_HOUSE ? { city: env.DTEK_CITY || 'м. Одеса', street: env.DTEK_STREET, house: env.DTEK_HOUSE } : null,
     failAlertAfter: Number(env.FAIL_ALERT_AFTER || 6),
+    // Подписчикам — после N неудачных проверок подряд (4 × 15 минут ≈ час), чтобы не тревожить из-за короткого сбоя
+    userAlertAfter: Number(env.USER_ALERT_AFTER || 4),
     // Напоминания, которые наступят в ближайшие N минут, checker ждёт и отправляет точно ко времени (0 — не ждать)
     remindAheadMin: Number(env.REMIND_AHEAD_MIN || 0),
     chromePath: env.CHROME_PATH || undefined,
@@ -31,7 +33,7 @@ export function readConfig() {
 }
 
 // Зависимости передаются снаружи, чтобы checker можно было прогнать в тесте без сети и базы.
-export async function runCheck({ db = realDb, tg, sources, render, config = readConfig(), now = new Date(), log = console, sleep, clock }) {
+export async function runCheck({ db = realDb, tg, sources, render, renderOverview, config = readConfig(), now = new Date(), log = console, sleep, clock }) {
   await db.migrate();
   const today = kyivDate(now);
   const tomorrow = addDays(today, 1);
@@ -58,13 +60,19 @@ export async function runCheck({ db = realDb, tg, sources, render, config = read
     try {
       results[providerId] = await sources[providerId]({ today, tomorrow, addresses: lookups[providerId] || [] });
       if (fail.alerted) await notifyAdmins(`✅ ${PROVIDERS[providerId].short}: данные снова получаются.`);
+      if (fail.usersWarned) await notifySubscribers({ db, tg, log, providerId, text: siteBackText(PROVIDERS[providerId]) });
       if (fail.count) await db.setMeta(failKey, { count: 0, alerted: false });
     } catch (err) {
       fail.count += 1;
+      fail.since ??= now.toISOString();
       log.error(`${providerId}: ошибка (${fail.count} подряд): ${err.message}`);
       if (fail.count >= config.failAlertAfter && !fail.alerted) {
         await notifyAdmins(`⚠️ ${PROVIDERS[providerId].short}: уже ${fail.count} проверок подряд не удаётся получить график.\n<code>${escapeHtml(err.message).slice(0, 300)}</code>`);
         fail.alerted = true;
+      }
+      if (fail.count >= (config.userAlertAfter || Infinity) && !fail.usersWarned) {
+        await notifySubscribers({ db, tg, log, providerId, text: siteDownText(PROVIDERS[providerId], fail.since) });
+        fail.usersWarned = true;
       }
       await db.setMeta(failKey, fail);
     }
@@ -124,12 +132,14 @@ export async function runCheck({ db = realDb, tg, sources, render, config = read
         }
         log.log(`${provider.short} ${grp}: изменились ${changed.map((d) => d.date).join(', ')} → ${subs.length} подписчикам`);
       }
-      if (subs.length) await cachePhoto({ db, tg, render, config, log, providerId, provider, grp, days });
+      if (subs.length) await cachePhoto({ db, render, log, providerId, provider, grp, days });
       await db.storeDays(providerId, grp, days);
     }
     log.log(`${provider.short}: на сайте обновлено ${result.update || '—'}, дни ${Object.values(result.byGroup)[0]?.map((d) => d.date).join(', ') || '—'}; изменились подгруппы (подписчиков): ${changedGroups.join(' ') || 'нет'}`);
   }
   await db.pruneDays(addDays(today, -2));
+  await cacheOverviews({ db, renderOverview, log, results, today });
+  await db.pruneImages(3);
 
   // ---------- 5. Разовые объявления о новых функциях ----------
   await announce({ db, tg, log });
@@ -146,28 +156,87 @@ export async function runCheck({ db = realDb, tg, sources, render, config = read
   return { sent, reminders, results };
 }
 
-// Картинка графика для /now: бот на Vercel без браузера рисовать не может, поэтому шлёт готовую по file_id.
-// Чистая картинка (без пометок «новый/изменён» и времени обновления) один раз загружается в Telegram —
-// тихим сообщением первому админу, которое сразу удаляется (file_id после удаления остаётся рабочим).
+// Картинка графика для /now: бот на Vercel без браузера рисовать не может, поэтому checker рисует её заранее
+// и кладёт в базу (таблица images), а бот при первом показе загружает её в Telegram и запоминает file_id.
+// Чистая картинка (без пометок «новый/изменён» и времени обновления), в обеих темах (/theme).
 // Перерисовывается, только когда график подгруппы изменился или сменились сутки.
-// Готовятся обе темы (/theme), чтобы после переключения темы /now сразу показывал картинку.
-async function cachePhoto({ db, tg, render, config, log, providerId, provider, grp, days }) {
-  const key = daysKey(days);
-  const admin = config.admins[0];
-  if (!admin) return;
+async function cachePhoto({ db, render, log, providerId, provider, grp, days }) {
+  const version = daysKey(days);
   for (const theme of THEMES) {
-    const metaKey = `photo:${providerId}:${grp}:${theme}`;
-    if ((await db.getMeta(metaKey))?.key === key) continue;
+    const key = nowImageKey(providerId, grp, theme);
+    if ((await db.getImageInfo(key))?.version === version) continue;
     try {
-      const png = await render({ provider, group: grp, days, changed: [], update: null, theme });
-      const msg = await tg.sendPhoto(admin, png, undefined, { disable_notification: true });
-      if (msg?.message_id) await tg.deleteMessage(admin, msg.message_id).catch(() => {});
-      const fileId = msg?.photo?.at(-1)?.file_id;
-      if (fileId) await db.setMeta(metaKey, { key, fileId });
+      await db.saveImage(key, version, await render({ provider, group: grp, days, changed: [], update: null, theme }));
     } catch (err) {
       log.error(`картинка ${providerId} ${grp} ${theme}: ${err.message}`);
     }
   }
+}
+
+// «Все графики»: сводка всех подгрупп компании за день (сегодня и завтра, если график уже есть).
+// Рисуется без подсветки (для всех) и с подсветкой подгрупп каждого пользователя; перерисовывается,
+// только когда изменился график хотя бы одной подгруппы за этот день.
+async function cacheOverviews({ db, renderOverview, log, results, today }) {
+  if (!renderOverview) return;
+  const combos = await db.overviewCombos();
+  for (const [providerId, result] of Object.entries(results)) {
+    const provider = PROVIDERS[providerId];
+    const dates = [...new Set(Object.values(result.byGroup).flat().map((d) => d.date))].filter((d) => d >= today).sort();
+    // Без подсветки — для компаний с подписчиками и для ДТЕК Одеса (её показываем тем, у кого подписок нет)
+    const own = combos.filter((c) => c.provider === providerId);
+    const variants = new Set(own.length || providerId === 'dtek' ? THEMES.map((t) => `${t}|`) : []);
+    for (const c of own) variants.add(`${themeOf(c.theme)}|${c.mine}`);
+    for (const date of dates) {
+      const byGroup = {};
+      for (const grp of GROUPS) {
+        const day = (result.byGroup[grp] || []).find((d) => d.date === date);
+        if (day) byGroup[grp] = day.slots;
+      }
+      if (!Object.keys(byGroup).length) continue;
+      const version = Object.entries(byGroup).map(([g, s]) => `${g}:${fingerprint(s)}`).join('|');
+      for (const v of variants) {
+        const [theme, mine] = v.split('|');
+        const key = overviewKey(providerId, date, theme, mine);
+        if ((await db.getImageInfo(key))?.version === version) continue;
+        try {
+          // Время обновления сайта — в подписи у бота (оно меняется чаще, чем сам график)
+          const png = await renderOverview({ provider, date, byGroup, update: null, mine: mine ? mine.split(',') : [], theme });
+          await db.saveImage(key, version, png);
+        } catch (err) {
+          log.error(`сводка ${providerId} ${date} ${theme}: ${err.message}`);
+        }
+      }
+    }
+  }
+}
+
+// ---------- сайт компании не отвечает: предупреждение подписчикам ----------
+const kyivClock = (iso) => new Intl.DateTimeFormat('ru-RU', { timeZone: 'Europe/Kyiv', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(iso));
+
+export function siteDownText(provider, since) {
+  return (
+    `⚠️ <b>Сайт ${escapeHtml(provider.short)} недоступен</b>\n\n` +
+    `С ${kyivClock(since)} сайт не отвечает, поэтому обновления графика временно не поступают. ` +
+    'Последний известный график — в /now.\n\n' +
+    'Как только сайт снова станет доступен, я проверю график и сообщу об изменениях.'
+  );
+}
+export function siteBackText(provider) {
+  return `✅ <b>Сайт ${escapeHtml(provider.short)} снова доступен</b>\n\nПроверка графиков возобновлена. Если график изменился, пришлю его отдельным сообщением.`;
+}
+
+async function notifySubscribers({ db, tg, log, providerId, text }) {
+  const ids = new Set();
+  for (const r of await db.activeSubscriptionGroups()) if (r.provider === providerId) for (const id of r.chat_ids) ids.add(Number(id));
+  for (const chatId of ids) {
+    try {
+      await tg.sendMessage(chatId, text);
+    } catch (err) {
+      log.error(`site-status ${chatId}: ${err.message}`);
+      if (err.userGone) await db.setUserStatus(chatId, 'gone');
+    }
+  }
+  log.log(`${PROVIDERS[providerId].short}: подписчикам о состоянии сайта — ${ids.size}`);
 }
 
 // Каждое объявление уходит всем активным пользователям один раз (отметка в meta ставится до рассылки,
@@ -304,7 +373,7 @@ ${escapeHtml(found.error)}
 if (import.meta.url === `file://${process.argv[1]}`) {
   const { launchBrowser, fetchDtek } = await import('../lib/sources/dtek.js');
   const { fetchCek } = await import('../lib/sources/cek.js');
-  const { renderSchedulePng } = await import('../lib/render.js');
+  const { renderSchedulePng, renderOverviewPng } = await import('../lib/render.js');
   const config = readConfig();
   let browser;
   const getBrowser = async () => (browser ||= await launchBrowser(config.chromePath));
@@ -318,6 +387,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         cek: async ({ today, tomorrow }) => fetchCek([today, tomorrow]),
       },
       render: async (payload) => renderSchedulePng(await getBrowser(), payload),
+      renderOverview: async (payload) => renderOverviewPng(await getBrowser(), payload),
     });
   } catch (err) {
     console.error(err);

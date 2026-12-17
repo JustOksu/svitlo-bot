@@ -9,7 +9,7 @@ let now = new Date('2026-12-06T14:52:00+02:00');
 const TODAY = '2026-12-06';
 const TOMORROW = '2026-12-07';
 const quiet = { log() {}, error() {} };
-const config = { admins: ['111'], address: { city: 'м. Одеса', street: 'вул. Петра Тестового', house: '12/4' }, failAlertAfter: 2 };
+const config = { admins: ['111'], address: { city: 'м. Одеса', street: 'вул. Петра Тестового', house: '12/4' }, failAlertAfter: 2, userAlertAfter: 3 };
 
 for (const [id, st] of [[111, 'active'], [222, 'active'], [333, 'active'], [444, 'pending']]) {
   await db.upsertUser({ chatId: id, name: `u${id}`, username: null, status: st });
@@ -52,7 +52,13 @@ const render = async (p) => {
   rendered.push(`${p.changed.length ? 'send' : 'cache'}:${p.group}:${p.theme}`);
   return Buffer.from('png');
 };
-const run = (tg) => runCheck({ db, tg, sources, render, config, now, log: quiet });
+// «Все графики»: что рисовалось — компания:дата:тема:подсвеченные подгруппы
+const overviews = [];
+const renderOverview = async (p) => {
+  overviews.push(`${p.provider.id}:${p.date}:${p.theme}:${p.mine.join(',')}`);
+  return Buffer.from('all');
+};
+const run = (tg) => runCheck({ db, tg, sources, render, renderOverview, config, now, log: quiet });
 // Уведомления подписчикам (без тихой загрузки картинки для /now админу)
 const notifications = (t) => t.sent.filter((m) => m.type === 'photo' && !m.extra?.disable_notification);
 const ANNOUNCE = /Новое в боте: напоминание перед отключением/;
@@ -78,14 +84,20 @@ assert.ok(tg.byChat(111).some((m) => /Адрес найден[\s\S]*Тестов
 assert.equal((await db.getAddress(111)).street, 'вул. Петра Тестового', 'адрес из DTEK_* перенесён в базу как адрес админа');
 assert.equal((await db.getAddress(111)).state.found.queue, '6.2');
 // Чистая картинка для /now: тихо админу и сразу удалена; file_id сохранён для подгрупп с подписчиками
-const silent = tg.sent.filter((m) => m.type === 'photo' && m.extra?.disable_notification);
-assert.equal(silent.length, 4, 'ДТЕК 6.2 и ЦЕК 1.1 (у них есть подписчики), каждая в двух темах');
-assert.deepEqual(rendered.filter((r) => r.startsWith('cache:')).sort(), ['cache:1.1:dark', 'cache:1.1:light', 'cache:6.2:dark', 'cache:6.2:light']);
-assert.ok(silent.every((m) => m.chatId === '111' && m.caption === undefined));
-assert.equal(tg.sent.filter((m) => m.type === 'delete').length, 4, 'тихие сообщения удалены');
-assert.equal((await db.getMeta('photo:dtek:6.2:dark')).fileId, 'FILE_ID_123');
-assert.equal((await db.getMeta('photo:dtek:6.2:light')).fileId, 'FILE_ID_123');
-assert.equal(await db.getMeta('photo:dtek:1.1:dark'), null, 'без подписчиков картинку не готовим');
+// Картинки для /now лежат в базе (бот сам загрузит их в Telegram) — админу никаких служебных сообщений
+assert.ok(!tg.sent.some((m) => m.extra?.disable_notification || m.type === 'delete'), 'служебных сообщений админу нет');
+assert.deepEqual(rendered.filter((r) => r.startsWith('cache:')).sort(), ['cache:1.1:dark', 'cache:1.1:light', 'cache:6.2:dark', 'cache:6.2:light'],
+  'ДТЕК 6.2 и ЦЕК 1.1 (у них есть подписчики), каждая в двух темах');
+assert.equal((await db.getImagePng('now:dtek:6.2:dark')).toString(), 'png');
+assert.ok(await db.getImageInfo('now:dtek:6.2:light'));
+assert.equal(await db.getImageInfo('now:dtek:1.1:dark'), null, 'без подписчиков картинку не готовим');
+// Сводки «Все графики»: без подсветки и с подсветкой подгрупп пользователей, в их темах; ДТЕК Дніпро без подписчиков — нет
+assert.deepEqual([...overviews].sort(), [
+  `cek:${TODAY}:dark:`, `cek:${TODAY}:dark:1.1`, `cek:${TODAY}:light:`,
+  `cek:${TOMORROW}:dark:`, `cek:${TOMORROW}:dark:1.1`, `cek:${TOMORROW}:light:`,
+  `dtek:${TODAY}:dark:`, `dtek:${TODAY}:dark:6.2`, `dtek:${TODAY}:light:`, `dtek:${TODAY}:light:6.2`,
+]);
+assert.ok(await db.getImageInfo(`all:dtek:${TODAY}:light:6.2`));
 // Объявление о напоминаниях — один раз всем активным, с кнопкой настройки
 const announced = tg.sent.filter((m) => ANNOUNCE.test(m.text || ''));
 assert.deepEqual(announced.map((m) => m.chatId).sort(), [111, 222, 333], 'pending-пользователь объявление не получает');
@@ -104,6 +116,7 @@ assert.deepEqual(tg.sent.map((m) => `${m.chatId}:${FIX_NEWS.test(m.text || '')}`
 tg = fakeTelegram();
 await run(tg);
 assert.equal(tg.sent.length, 0, 'без изменений — ни одного сообщения');
+assert.equal(overviews.length, 10, 'без изменений сводки не перерисовываются');
 
 // 3) ДТЕК опубликовал завтра + у ЦЕК 1.1 появились отключения; один пользователь заблокировал бота
 dtekDays = allGroups((g) => [
@@ -117,8 +130,12 @@ photos = notifications(tg);
 assert.deepEqual(photos.map((p) => `${p.chatId}:${/ЦЕК/.test(p.caption) ? 'cek' : 'dtek'}`).sort(), ['111:dtek', '222:cek', '222:dtek']);
 assert.match(photos.find((p) => /ДТЕК/.test(p.caption)).caption, /пн, 07.12<\/b> 🆕[\s\S]*16:00–19:30/);
 assert.equal((await db.getUser(333)).status, 'gone', 'заблокировавший бота помечен и больше не получает');
-assert.match((await db.getMeta('photo:dtek:6.2:dark')).key, new RegExp(`${TOMORROW}:`), 'график изменился — картинка для /now перерисована');
-assert.equal(tg.sent.filter((m) => m.type === 'photo' && m.extra?.disable_notification).length, 4);
+assert.match((await db.getImageInfo('now:dtek:6.2:dark')).version, new RegExp(`${TOMORROW}:`), 'график изменился — картинка для /now перерисована');
+// Сводки: только за изменившийся день (завтра); 333 ушёл — его светлой с подсветкой больше нет
+assert.deepEqual(overviews.slice(10).sort(), [
+  `cek:${TOMORROW}:dark:`, `cek:${TOMORROW}:dark:1.1`, `cek:${TOMORROW}:light:`,
+  `dtek:${TOMORROW}:dark:`, `dtek:${TOMORROW}:dark:6.2`, `dtek:${TOMORROW}:light:`,
+]);
 
 // 4) Аварийное отключение по адресу → админу; потом сдвиг прогноза; потом снятие
 home = { ...home, info: { sub_type: 'Екстренні відключення (Аварійне без застосування графіку погодинних відключень)', start_date: '14:05 06.12.2026', end_date: '17:00 06.12.2026', sub_type_reason: ['GPV6.2'] } };
@@ -142,10 +159,18 @@ await run(tg);
 await run(tg);
 await run(tg);
 assert.equal(tg.sent.filter((m) => /ДТЕК Одеса: уже 2 проверок/.test(m.text || '')).length, 1);
+// После 3 неудач подряд — подписчикам ДТЕК Одеса (активным) один раз: «сайт недоступен»
+const sleepy = tg.sent.filter((m) => /Сайт ДТЕК Одеса недоступен/.test(m.text || ''));
+assert.deepEqual(sleepy.map((m) => m.chatId).sort(), [111, 222]);
+assert.match(sleepy[0].text, /С \d\d:\d\d сайт не отвечает[\s\S]*\/now/);
 dtekFails = false;
 tg = fakeTelegram();
 await run(tg);
 assert.match(tg.sent[0].text, /ДТЕК Одеса: данные снова получаются/);
+assert.deepEqual(tg.sent.filter((m) => /Сайт ДТЕК Одеса снова доступен/.test(m.text || '')).map((m) => m.chatId).sort(), [111, 222]);
+tg = fakeTelegram();
+await run(tg);
+assert.ok(!tg.sent.some((m) => /снова доступен|недоступен/.test(m.text || '')), 'повторно не пишем');
 
 // 6) ЦЕК вернул непонятную страницу → админу один раз, подписчики не трогаются
 cekUnknown = [{ date: TOMORROW, snippet: 'Технічні роботи' }];

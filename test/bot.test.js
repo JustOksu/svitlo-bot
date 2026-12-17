@@ -75,18 +75,26 @@ assert.match(last(222).text, /ДТЕК Дніпро · подгруппа 4.2[\s
 await bot.handleUpdate(msg(NEIGHBOR, '/start'));
 assert.match(last(222).text, /Твои подписки:<\/b> ДТЕК Одеса 6.2, ДТЕК Дніпро 4.2, ЦЕК 3.1/);
 
-// /now с картинкой: checker сохранил file_id для текущего графика ДТЕК 6.2 → фото с подписью, остальные — текстом
+// /now с картинкой: checker положил в базу картинку текущего графика ДТЕК 6.2 → фото с подписью, остальные — текстом.
+// Первый раз бот загружает картинку сам и запоминает file_id, дальше шлёт по нему (без служебных сообщений админу).
 const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Kyiv' }).format(new Date());
-const key62 = `${today}:${'0'.repeat(20) + '111111' + '0'.repeat(22)}`;
-await db.setMeta('photo:dtek:6.2:dark', { key: key62, fileId: 'PHOTO_6_2' });
-await db.setMeta('photo:dtek:6.2:light', { key: key62, fileId: 'PHOTO_6_2_LIGHT' });
+const ver62 = `${today}:${'0'.repeat(20) + '111111' + '0'.repeat(22)}`;
+await db.saveImage('now:dtek:6.2:dark', ver62, Buffer.from('dark-png'));
+await db.saveImage('now:dtek:6.2:light', ver62, Buffer.from('light-png'));
 let mark = tg.sent.length;
 await bot.handleUpdate(msg(NEIGHBOR, '/now'));
 let nowMsgs = tg.sent.slice(mark);
 assert.deepEqual(nowMsgs.map((m) => m.type), ['photo', 'message']);
-assert.equal(nowMsgs[0].photo, 'PHOTO_6_2');
+assert.equal(nowMsgs[0].photo, '<upload 8 bytes>', 'первый показ — загрузка картинки из базы');
 assert.match(nowMsgs[0].caption, /ДТЕК Одеса · подгруппа 6\.2[\s\S]*10:00–13:00/);
 assert.match(nowMsgs[1].text, /ДТЕК Дніпро · подгруппа 4\.2[\s\S]*ЦЕК · подгруппа 3\.1/);
+assert.equal(nowMsgs[1].extra.reply_markup.inline_keyboard[0][0].callback_data, 'all', 'под последним сообщением — «Все графики»');
+assert.equal(nowMsgs[0].extra.reply_markup, undefined, 'кнопка только одна');
+assert.equal((await db.getImageInfo('now:dtek:6.2:dark')).fileId, 'FILE_ID_123', 'file_id запомнен');
+assert.ok(!tg.byChat(111).some((m) => m.type === 'photo' || m.type === 'delete'), 'админу ничего не приходит');
+mark = tg.sent.length;
+await bot.handleUpdate(msg(NEIGHBOR, '/now'));
+assert.equal(tg.sent.slice(mark)[0].photo, 'FILE_ID_123', 'второй раз — по file_id');
 // /theme: по умолчанию тёмная; переключение на светлую → /now шлёт светлую картинку
 await bot.handleUpdate(msg(NEIGHBOR, '/theme'));
 assert.match(last(222).text, /Тема картинки графика[\s\S]*Сейчас: <b>🌙 Тёмная/);
@@ -98,18 +106,38 @@ assert.equal(last(222).extra.reply_markup.inline_keyboard[0][1].text, '✅ ☀�
 assert.equal((await db.getUser(222)).theme, 'light');
 mark = tg.sent.length;
 await bot.handleUpdate(msg(NEIGHBOR, '/now'));
-assert.equal(tg.sent.slice(mark)[0].photo, 'PHOTO_6_2_LIGHT');
+assert.equal(tg.sent.slice(mark)[0].photo, '<upload 9 bytes>', 'светлая картинка');
 await bot.handleUpdate(click(NEIGHBOR, 't:sepia')); // чужое значение не сохраняется
 assert.equal((await db.getUser(222)).theme, 'light');
 await bot.handleUpdate(click(NEIGHBOR, 't:dark'));
 assert.equal((await db.getUser(222)).theme, 'dark');
 // Картинка от другого графика (устарела) — только текст
-await db.setMeta('photo:dtek:6.2:dark', { key: `${today}:${'1'.repeat(48)}`, fileId: 'OLD' });
+await db.saveImage('now:dtek:6.2:dark', `${today}:${'1'.repeat(48)}`, Buffer.from('old'));
 mark = tg.sent.length;
 await bot.handleUpdate(msg(NEIGHBOR, '/now'));
 nowMsgs = tg.sent.slice(mark);
 assert.deepEqual(nowMsgs.map((m) => m.type), ['message'], 'устаревшую картинку не показываем');
 assert.match(nowMsgs[0].text, /ДТЕК Одеса · подгруппа 6\.2[\s\S]*ЦЕК/);
+
+// «Все графики»: сводок ещё нет → честно говорим, что готовится
+await bot.handleUpdate(click(NEIGHBOR, 'all'));
+assert.match(last(222).text, /ещё готовится/);
+// checker нарисовал сводку ДТЕК Одеса с подсветкой 6.2 и сводку ЦЕК без подсветки (с подсветкой 3.1 пока нет)
+await db.saveImage(`all:dtek:${today}:dark:6.2`, 'v1', Buffer.from('all-dtek'));
+await db.saveImage(`all:cek:${today}:dark:`, 'v1', Buffer.from('all-cek-plain'));
+mark = tg.sent.length;
+await bot.handleUpdate(msg(NEIGHBOR, '/all'));
+const overview = tg.sent.slice(mark);
+assert.deepEqual(overview.map((m) => `${m.type}:${m.photo}`), ['photo:<upload 8 bytes>', 'photo:<upload 13 bytes>']);
+assert.match(overview[0].caption, /Все подгруппы<\/b> — ДТЕК Одеса[\s\S]*подсвечена: 6\.2[\s\S]*Обновлено: 06\.12\.2026 15:03/);
+assert.match(overview[1].caption, /Все подгруппы<\/b> — ЦЕК/, 'без подсветки, если своей сводки ещё нет');
+// Сайт ДТЕК не отвечает (checker уже предупредил подписчиков) → в /now пометка, что график может быть устаревшим
+await db.setMeta('fail:dtek', { count: 5, alerted: false, usersWarned: true, since: new Date().toISOString() });
+mark = tg.sent.length;
+await bot.handleUpdate(msg(NEIGHBOR, '/now'));
+assert.match(tg.sent.slice(mark)[0].text, /ДТЕК Одеса · подгруппа 6\.2[\s\S]*Сайт ДТЕК Одеса сейчас недоступен/);
+assert.doesNotMatch(tg.sent.slice(mark)[0].text, /ЦЕК сейчас недоступен/);
+await db.setMeta('fail:dtek', { count: 0, alerted: false });
 
 // Приглашение
 await bot.handleUpdate(msg(ADMIN, '/invite 2'));
