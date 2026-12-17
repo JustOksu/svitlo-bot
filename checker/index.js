@@ -1,5 +1,5 @@
 // Проверка графиков (запускается GitHub Actions по расписанию или вручную: node checker/index.js).
-// 1) забирает графики ДТЕК Одеса (через браузер) и ЦЕК (обычный запрос) на сегодня и завтра;
+// 1) забирает графики ДТЕК Одеса (через браузер) на сегодня и завтра;
 // 2) сравнивает с тем, что лежит в Neon;
 // 3) подписчикам изменившихся подгрупп отправляет картинку + текст;
 // 4) по адресам пользователей (/address) сообщает каждому об аварийных/экстренных отключениях по его дому.
@@ -77,7 +77,7 @@ export async function runCheck({ db = realDb, tg, sources, render, renderOvervie
     let told = 0;
     for (const [chatId, grps] of groupsOf) {
       try {
-        await tg.sendMessage(chatId, removedProviderText(removed, grps), { reply_markup: { inline_keyboard: [[{ text: 'Выбрать компанию', callback_data: 'menu' }]] } });
+        await tg.sendMessage(chatId, removedProviderText(removed, grps), { reply_markup: { inline_keyboard: [[{ text: Object.keys(PROVIDERS).length === 1 ? 'Выбрать подгруппу' : 'Выбрать компанию', callback_data: 'menu' }]] } });
         told += 1;
       } catch (err) {
         log.error(`removed-provider ${chatId}: ${err.message}`);
@@ -115,22 +115,13 @@ export async function runCheck({ db = realDb, tg, sources, render, renderOvervie
     }
   }
 
-  // ---------- 2. ЦЕК: страница не такая, как ожидалось ----------
-  for (const u of results.cek?.unknown || []) {
-    const key = `cek-unknown:${u.date}`;
-    if (!(await db.getMeta(key))) {
-      await notifyAdmins(`⚠️ ЦЕК: не смог разобрать график на ${u.date} — похоже, страница изменилась. Подписчикам ЦЕК на этот день ничего не отправлено.\n\n<code>${escapeHtml(u.snippet).slice(0, 500)}</code>`);
-      await db.setMeta(key, true);
-    }
-  }
-
-  // ---------- 3. Адреса пользователей: аварийные отключения по дому ----------
+  // ---------- 2. Адреса пользователей: аварийные отключения по дому ----------
   for (const row of addressRows) {
     const found = results[row.provider]?.homes?.[addressKey(row)];
     if (found) await checkAddress({ db, tg, row, found, log }); // источник недоступен — молчим до следующей проверки
   }
 
-  // ---------- 4. Графики и рассылка ----------
+  // ---------- 3. Графики и рассылка ----------
   const subscribers = new Map(
     (await db.activeSubscriptionGroups()).map((r) => [
       `${r.provider}:${r.grp}`,
@@ -178,10 +169,10 @@ export async function runCheck({ db = realDb, tg, sources, render, renderOvervie
   await cacheOverviews({ db, renderOverview, log, results, today });
   await db.pruneImages(3);
 
-  // ---------- 5. Разовые объявления о новых функциях ----------
+  // ---------- 4. Разовые объявления о новых функциях ----------
   await announce({ db, tg, log });
 
-  // ---------- 6. Напоминания перед отключением (/remind) ----------
+  // ---------- 5. Напоминания перед отключением (/remind) ----------
   // Последний шаг: напоминания на ближайшие remindAheadMin минут checker дожидается и шлёт точно ко времени.
   log.log(`Графики обработаны: источники ${Object.keys(results).join(', ') || 'нет'}, отправлено сообщений: ${sent}.`);
   const { reminders } = await sendReminders({ db, tg, now, log, aheadMin: config.remindAheadMin || 0, sleep, clock }).catch((err) => {
@@ -252,8 +243,14 @@ export function removedProviderText(removed, grps) {
   return (
     `ℹ️ <b>${escapeHtml(removed.short)} больше не отслеживается</b>\n\n` +
     `Бот перестал проверять графики ${escapeHtml(removed.title)}, поэтому обновления ${which} больше не придут.\n\n` +
-    'Если нужен другой регион, выбери компанию в /groups: сейчас доступны ДТЕК Одеса и ЦЕК (Дніпро та область).'
+    nowAvailableText()
   );
+}
+
+function nowAvailableText() {
+  const list = Object.values(PROVIDERS);
+  if (list.length === 1) return `Сейчас бот следит только за графиками ${escapeHtml(list[0].title)}. Если тебе подходит эта компания, выбери подгруппу в /groups.`;
+  return `Если нужен другой регион, выбери компанию в /groups: сейчас доступны ${list.map((p) => escapeHtml(p.short)).join(', ')}.`;
 }
 
 // ---------- сайт компании не отвечает: предупреждение подписчикам ----------
@@ -428,7 +425,6 @@ ${escapeHtml(found.error)}
 // ---------- запуск из командной строки ----------
 if (import.meta.url === `file://${process.argv[1]}`) {
   const { launchBrowser, fetchDtek } = await import('../lib/sources/dtek.js');
-  const { fetchCek } = await import('../lib/sources/cek.js');
   const { renderSchedulePng, renderOverviewPng } = await import('../lib/render.js');
   const config = readConfig();
   let browser;
@@ -439,7 +435,6 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       tg: createTelegram(env.TELEGRAM_BOT_TOKEN),
       sources: {
         dtek: async ({ addresses }) => fetchDtek(await getBrowser(), { url: PROVIDERS.dtek.url, addresses }),
-        cek: async ({ today, tomorrow }) => fetchCek([today, tomorrow]),
       },
       render: async (payload) => renderSchedulePng(await getBrowser(), payload),
       renderOverview: async (payload) => renderOverviewPng(await getBrowser(), payload),

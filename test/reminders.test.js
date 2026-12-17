@@ -32,9 +32,9 @@ for (const [id, rem] of Object.entries(users)) {
   await db.setReminders(Number(id), rem);
   await db.toggleSubscription(Number(id), 'dtek', '6.2');
 }
-await db.toggleSubscription(2, 'cek', '1.1');
+await db.toggleSubscription(2, 'dtek', '1.1');
 await db.storeDays('dtek', '6.2', [{ date: '2026-12-06', fingerprint: fp([{ from: '14:00', to: '17:00' }]) }]);
-await db.storeDays('cek', '1.1', [{ date: '2026-12-06', fingerprint: fp([{ from: '14:30', to: '16:00' }]) }]);
+await db.storeDays('dtek', '1.1', [{ date: '2026-12-06', fingerprint: fp([{ from: '14:30', to: '16:00' }]) }]);
 
 const run = async (now, goneChats = []) => {
   const tg = fakeTelegram({ goneChats });
@@ -52,7 +52,7 @@ assert.match(tg.byChat(1)[0].text, /Через 55 мин отключение[\s
 tg = await run(at('13:06'));
 assert.equal(tg.sent.length, 0, 'повторно не напоминает');
 
-tg = await run(at('13:35')); // 25 минут: «за 30» у 2 — по ДТЕК; ЦЕК 14:30 ещё через 55 минут
+tg = await run(at('13:35')); // 25 минут: «за 30» у 2 — по ДТЕК 6.2; ДТЕК 1.1 в 14:30 ещё через 55 минут
 assert.deepEqual(tg.sent.map((m) => m.chatId), [2]);
 assert.match(tg.sent[0].text, /Через 25 мин[\s\S]*ДТЕК Одеса/);
 
@@ -64,7 +64,7 @@ assert.match(tg.byChat(5)[0].text, /Через 10 мин/);
 assert.equal(tg.byChat(4).length, 0, 'pending-пользователь не получает');
 assert.equal(tg.byChat(3).length, 0, 'без напоминаний — ничего');
 
-tg = await run(at('14:05'), [2]); // ДТЕК уже началось; ЦЕК 14:30 через 25 минут → 2, но он заблокировал бота
+tg = await run(at('14:05'), [2]); // ДТЕК 6.2 уже началось; ДТЕК 1.1 в 14:30 через 25 минут → 2, но он заблокировал бота
 assert.equal(tg.sent.length, 0);
 assert.equal((await db.getUser(2)).status, 'gone');
 

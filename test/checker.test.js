@@ -18,15 +18,14 @@ await db.toggleSubscription(111, 'dtek', '6.2');
 await db.toggleSubscription(222, 'dtek', '6.2');
 await db.toggleSubscription(333, 'dtek', '6.2');
 await db.toggleSubscription(444, 'dtek', '6.2'); // pending — не получает
-await db.toggleSubscription(222, 'cek', '1.1');
+await db.toggleSubscription(222, 'cek', '1.1'); // ЦЕК бот больше не отслеживает — 222 получит одно сообщение об этом
 await db.setTheme(333, 'light'); // 333 выбрал светлую картинку (/theme), остальные — тёмная по умолчанию
 
 // Данные как на настоящем сайте ДТЕК 06.12 (6.2: 10:00–13:00), остальные подгруппы без отключений
 const allGroups = (slotsFor) => Object.fromEntries(['1.1', '1.2', '2.1', '2.2', '3.1', '3.2', '4.1', '4.2', '5.1', '5.2', '6.1', '6.2'].map((g) => [g, slotsFor(g)]));
 let dtekDays = allGroups((g) => [{ date: TODAY, slots: intervalsToSlots(g === '6.2' ? [{ from: '10:00', to: '13:00' }] : []) }]);
 let home = { street: 'вул. Тестового Петра', house: '12/4', info: { sub_type: '', start_date: '', end_date: '', sub_type_reason: ['GPV6.2'] } };
-let cekDays = allGroups(() => [{ date: TODAY, slots: intervalsToSlots([]) }, { date: TOMORROW, slots: intervalsToSlots([]) }]);
-let cekUnknown = [];
+let cekCalled = 0;
 let dtekFails = false;
 // Сайт ДТЕК «знает» дом админа (через home) и дома из dtekHomes; остальные адреса — «не найден»
 const NOT_FOUND = { error: 'Адрес не найден на сайте ДТЕК. Пробовал: вул. Неіснуюча' };
@@ -45,7 +44,11 @@ const sources = {
     dnemCalled += 1;
     return { byGroup: {}, homes: {} };
   },
-  cek: async () => ({ byGroup: cekDays, unknown: cekUnknown }),
+  // ЦЕК тоже больше не отслеживается
+  cek: async () => {
+    cekCalled += 1;
+    return { byGroup: {}, unknown: [] };
+  },
 };
 const rendered = []; // что рисовалось: send|cache:подгруппа:тема
 const render = async (p) => {
@@ -63,7 +66,7 @@ const run = (tg) => runCheck({ db, tg, sources, render, renderOverview, config, 
 const notifications = (t) => t.sent.filter((m) => m.type === 'photo' && !m.extra?.disable_notification);
 const ANNOUNCE = /Новое в боте: напоминание перед отключением/;
 
-// 1) Первый прогон: база пустая → подписчики ДТЕК 6.2 получают график; ЦЕК без отключений молчит; админу — «адрес найден»
+// 1) Первый прогон: база пустая → подписчики ДТЕК 6.2 получают график; подписчику ЦЕК — что компания больше не отслеживается; админу — «адрес найден»
 let tg = fakeTelegram();
 // Сбой сети при отправке объявления о сбое пользователю 333 — повторим при следующей проверке
 const FIX_NEWS = /Небольшое обновление бота/;
@@ -82,6 +85,13 @@ assert.equal(photos[0].photo, '<upload 3 bytes>');
 assert.deepEqual(photos.map((p) => `${p.chatId}:${p.photo}`), ['111:<upload 3 bytes>', '222:FILE_ID_123', '333:<upload 3 bytes>'],
   'картинка каждой темы загружается один раз, дальше по file_id; у 333 — своя, светлая');
 assert.deepEqual(rendered.filter((r) => r.startsWith('send:')), ['send:6.2:dark', 'send:6.2:light']);
+// Подписчику ЦЕК — одно сообщение (компания теперь одна — кнопка ведёт к подгруппам ДТЕК), подписка на ЦЕК удалена
+const cekNotice = tg.byChat(222).filter((m) => /ЦЕК больше не отслеживается/.test(m.text || ''));
+assert.equal(cekNotice.length, 1);
+assert.match(cekNotice[0].text, /графики ЦЕК \(Дніпро та область\), поэтому обновления по твоей подгруппе 1\.1 больше не придут[\s\S]*только за графиками ДТЕК Одеські електромережі[\s\S]*\/groups/);
+assert.deepEqual(cekNotice[0].extra.reply_markup.inline_keyboard[0][0], { text: 'Выбрать подгруппу', callback_data: 'menu' });
+assert.deepEqual((await db.getSubscriptions(222)).map((s) => `${s.provider}:${s.grp}`), ['dtek:6.2']);
+assert.equal(cekCalled, 0, 'сайт ЦЕК не опрашивается');
 assert.match(photos[0].caption, /ДТЕК Одеса, подгруппа <b>6.2<\/b>[\s\S]*🆕[\s\S]*10:00–13:00/);
 assert.ok(tg.byChat(111).some((m) => /Адрес найден[\s\S]*Тестового Петра, 12\/4[\s\S]*6.2/.test(m.text)));
 assert.equal((await db.getAddress(111)).street, 'вул. Петра Тестового', 'адрес из DTEK_* перенесён в базу как адрес админа');
@@ -89,15 +99,13 @@ assert.equal((await db.getAddress(111)).state.found.queue, '6.2');
 // Чистая картинка для /now: тихо админу и сразу удалена; file_id сохранён для подгрупп с подписчиками
 // Картинки для /now лежат в базе (бот сам загрузит их в Telegram) — админу никаких служебных сообщений
 assert.ok(!tg.sent.some((m) => m.extra?.disable_notification || m.type === 'delete'), 'служебных сообщений админу нет');
-assert.deepEqual(rendered.filter((r) => r.startsWith('cache:')).sort(), ['cache:1.1:dark', 'cache:1.1:light', 'cache:6.2:dark', 'cache:6.2:light'],
-  'ДТЕК 6.2 и ЦЕК 1.1 (у них есть подписчики), каждая в двух темах');
+assert.deepEqual(rendered.filter((r) => r.startsWith('cache:')).sort(), ['cache:6.2:dark', 'cache:6.2:light'],
+  'ДТЕК 6.2 (у неё есть подписчики), в двух темах');
 assert.equal((await db.getImagePng('now:dtek:6.2:dark')).toString(), 'png');
 assert.ok(await db.getImageInfo('now:dtek:6.2:light'));
 assert.equal(await db.getImageInfo('now:dtek:1.1:dark'), null, 'без подписчиков картинку не готовим');
 // Сводки «Все графики»: без подсветки и с подсветкой подгрупп пользователей, в их темах
 assert.deepEqual([...overviews].sort(), [
-  `cek:${TODAY}:dark:`, `cek:${TODAY}:dark:1.1`, `cek:${TODAY}:light:`,
-  `cek:${TOMORROW}:dark:`, `cek:${TOMORROW}:dark:1.1`, `cek:${TOMORROW}:light:`,
   `dtek:${TODAY}:dark:`, `dtek:${TODAY}:dark:6.2`, `dtek:${TODAY}:light:`, `dtek:${TODAY}:light:6.2`,
 ]);
 assert.ok(await db.getImageInfo(`all:dtek:${TODAY}:light:6.2`));
@@ -120,24 +128,22 @@ assert.equal(tg.calls.length, 0, 'меню команд повторно не с
 tg = fakeTelegram();
 await run(tg);
 assert.equal(tg.sent.length, 0, 'без изменений — ни одного сообщения');
-assert.equal(overviews.length, 10, 'без изменений сводки не перерисовываются');
+assert.equal(overviews.length, 4, 'без изменений сводки не перерисовываются');
 
-// 3) ДТЕК опубликовал завтра + у ЦЕК 1.1 появились отключения; один пользователь заблокировал бота
+// 3) ДТЕК опубликовал завтра; один пользователь заблокировал бота
 dtekDays = allGroups((g) => [
   { date: TODAY, slots: intervalsToSlots(g === '6.2' ? [{ from: '10:00', to: '13:00' }] : []) },
   { date: TOMORROW, slots: intervalsToSlots(g === '6.2' ? [{ from: '16:00', to: '19:30' }] : []) },
 ]);
-cekDays = allGroups((g) => [{ date: TODAY, slots: intervalsToSlots([]) }, { date: TOMORROW, slots: intervalsToSlots(g === '1.1' ? [{ from: '08:00', to: '11:00' }] : []) }]);
 tg = fakeTelegram({ goneChats: [333] });
 await run(tg);
 photos = notifications(tg);
-assert.deepEqual(photos.map((p) => `${p.chatId}:${/ЦЕК/.test(p.caption) ? 'cek' : 'dtek'}`).sort(), ['111:dtek', '222:cek', '222:dtek']);
+assert.deepEqual(photos.map((p) => p.chatId).sort(), [111, 222]);
 assert.match(photos.find((p) => /ДТЕК/.test(p.caption)).caption, /пн, 07.12<\/b> 🆕[\s\S]*16:00–19:30/);
 assert.equal((await db.getUser(333)).status, 'gone', 'заблокировавший бота помечен и больше не получает');
 assert.match((await db.getImageInfo('now:dtek:6.2:dark')).version, new RegExp(`${TOMORROW}:`), 'график изменился — картинка для /now перерисована');
 // Сводки: только за изменившийся день (завтра); 333 ушёл — его светлой с подсветкой больше нет
-assert.deepEqual(overviews.slice(10).sort(), [
-  `cek:${TOMORROW}:dark:`, `cek:${TOMORROW}:dark:1.1`, `cek:${TOMORROW}:light:`,
+assert.deepEqual(overviews.slice(4).sort(), [
   `dtek:${TOMORROW}:dark:`, `dtek:${TOMORROW}:dark:6.2`, `dtek:${TOMORROW}:light:`,
 ]);
 
@@ -156,7 +162,7 @@ tg = fakeTelegram();
 await run(tg);
 assert.match(tg.sent[0].text, /💡/);
 
-// 5) ДТЕК недоступен: предупреждение админу один раз после 2 неудач, ЦЕК при этом работает; потом восстановление
+// 5) ДТЕК недоступен: предупреждение админу один раз после 2 неудач; потом восстановление
 dtekFails = true;
 tg = fakeTelegram();
 await run(tg);
@@ -176,16 +182,7 @@ tg = fakeTelegram();
 await run(tg);
 assert.ok(!tg.sent.some((m) => /снова доступен|недоступен/.test(m.text || '')), 'повторно не пишем');
 
-// 6) ЦЕК вернул непонятную страницу → админу один раз, подписчики не трогаются
-cekUnknown = [{ date: TOMORROW, snippet: 'Технічні роботи' }];
-cekDays = allGroups((g) => [{ date: TODAY, slots: intervalsToSlots([]) }]);
-tg = fakeTelegram();
-await run(tg);
-await run(tg);
-assert.equal(tg.sent.filter((m) => /ЦЕК: не смог разобрать/.test(m.text || '')).length, 1);
-assert.equal(notifications(tg).length, 0);
-
-// 7) ДТЕК Дніпро бот больше не отслеживает: старая подписка остаётся в базе, но сайт не опрашивается и рассылки нет.
+// 6) ДТЕК Дніпро бот больше не отслеживает: старая подписка остаётся в базе, но сайт не опрашивается и рассылки нет.
 // Тот же админ подписывается на ДТЕК Одеса 4.2 (18:00–21:00) — получает свой график.
 await db.toggleSubscription(111, 'dtek_dnem', '4.2');
 await db.toggleSubscription(111, 'dtek', '4.2');
@@ -196,7 +193,8 @@ photos = notifications(tg);
 assert.equal(photos.length, 1);
 assert.equal(photos[0].chatId, 111);
 assert.match(photos[0].caption, /ДТЕК Одеса, подгруппа <b>4.2<\/b>[\s\S]*18:00–21:00/);
-assert.deepEqual(Object.keys(res.results), ['dtek', 'cek']);
+assert.deepEqual(Object.keys(res.results), ['dtek']);
+assert.equal(cekCalled, 0, 'сайт ЦЕК не опрашивается');
 assert.equal(dnemCalled, 0, 'сайт ДТЕК Дніпро не опрашивается');
 // Подписчику ДТЕК Дніпро — одно сообщение, подписка на неё удалена, подписки на другие компании на месте
 const told = tg.byChat(111).filter((m) => /ДТЕК Дніпро больше не отслеживается/.test(m.text || ''));
@@ -209,7 +207,7 @@ tg = fakeTelegram();
 await run(tg);
 assert.ok(!tg.sent.some((m) => /больше не отслеживается/.test(m.text || '')), 'повторно не пишем');
 
-// 8) Адреса пользователей
+// 7) Адреса пользователей
 await db.upsertUser({ chatId: 555, name: 'u555', username: null, status: 'active' });
 // 222 ошибся в адресе → одно сообщение «не нашёл», при повторе тишина; админу ничего
 await db.saveAddress({ chatId: 222, provider: 'dtek', city: 'м. Одеса', street: 'вул. Неіснуюча', house: '1' });
@@ -247,7 +245,7 @@ tg = fakeTelegram();
 await run(tg);
 assert.match(tg.byChat(555)[0].text, /💡/);
 
-// 9) Напоминание перед отключением: 111 подписан на ДТЕК Одеса 4.2 (18:00–21:00) и выбрал «за 60 минут»;
+// 8) Напоминание перед отключением: 111 подписан на ДТЕК Одеса 4.2 (18:00–21:00) и выбрал «за 60 минут»;
 // по старой подписке на ДТЕК Дніпро напоминаний нет
 await db.setReminders(111, [60]);
 now = new Date('2026-12-06T16:50:00+02:00');

@@ -18,10 +18,11 @@ assert.match(tg.byChat(111)[0].text, /\/invite/, 'админ видит адми
 const firstMenu = last(111);
 assert.match(firstMenu.text, /ДТЕК Одеські електромережі/, 'первый /start сразу открывает ДТЕК');
 assert.equal(firstMenu.extra.reply_markup.inline_keyboard.flat().filter((b) => /^g:dtek:/.test(b.callback_data)).length, 12, 'сразу 12 подгрупп ДТЕК');
-assert.ok(firstMenu.extra.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'menu'), 'можно перейти к другим компаниям');
-// Список компаний: ДТЕК Одеса и ЦЕК (ДТЕК Дніпро бот больше не отслеживает)
+assert.ok(!firstMenu.extra.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'menu'), 'компания одна — кнопки «← Компании» нет');
+// Компания одна (ДТЕК Одеса; ДТЕК Дніпро и ЦЕК бот больше не отслеживает) — /groups сразу открывает её подгруппы
 await bot.handleUpdate(msg(ADMIN, '/groups'));
-assert.deepEqual(last(111).extra.reply_markup.inline_keyboard.map((r) => r[0].callback_data), ['p:dtek', 'p:cek']);
+assert.match(last(111).text, /ДТЕК Одеські електромережі/);
+assert.ok(!last(111).extra.reply_markup.inline_keyboard.flat().some((b) => /^p:/.test(b.callback_data)), 'списка компаний нет');
 
 // Незнакомец → запрос админу с кнопками
 await bot.handleUpdate(msg(NEIGHBOR, '/start'));
@@ -55,26 +56,32 @@ const grid2 = tg.sent.filter((m) => m.type === 'edit' && m.chatId === 222).at(-1
 assert.ok(grid2.extra.reply_markup.inline_keyboard.flat().some((b) => b.text === '✅ 6.2'), 'галочка на 6.2');
 assert.match(last(222).text, /ДТЕК Одеса · подгруппа 6.2[\s\S]*🔴 10:00–13:00/, 'сразу показан текущий график');
 
-// Вторая компания и подгруппа, /now показывает обе
+// Вторая подгруппа; старая подписка на ЦЕК (компанию убрали) в /now не показывается
+await db.toggleSubscription(222, 'cek', '1.1');
 await bot.handleUpdate(click(NEIGHBOR, 'menu'));
-await bot.handleUpdate(click(NEIGHBOR, 'p:cek'));
-await bot.handleUpdate(click(NEIGHBOR, 'g:cek:3.1'));
-assert.match(last(222).text, /ЦЕК · подгруппа 3.1[\s\S]*Графика пока нет/);
+const back = tg.sent.filter((m) => m.type === 'edit' && m.chatId === 222).at(-1);
+assert.ok(back.extra.reply_markup.inline_keyboard.flat().some((b) => b.text === '✅ 6.2'), '«menu» со старой кнопки — сразу подгруппы ДТЕК');
+await bot.handleUpdate(click(NEIGHBOR, 'g:dtek:3.1'));
+assert.match(last(222).text, /ДТЕК Одеса · подгруппа 3.1[\s\S]*Графика пока нет/);
 await bot.handleUpdate(msg(NEIGHBOR, '/now'));
-assert.match(last(222).text, /ДТЕК Одеса · подгруппа 6.2[\s\S]*ЦЕК · подгруппа 3.1/);
+assert.match(last(222).text, /ДТЕК Одеса · подгруппа 3.1[\s\S]*ДТЕК Одеса · подгруппа 6.2/);
+assert.doesNotMatch(last(222).text, /ЦЕК/);
 await bot.handleUpdate(click(NEIGHBOR, 'done'));
-assert.match(tg.sent.at(-1).text, /Слежу за: ДТЕК Одеса 6.2, ЦЕК 3.1/);
+assert.match(tg.sent.at(-1).text, /Слежу за: ДТЕК Одеса 3.1, ДТЕК Одеса 6.2\./);
 
 // Старая подписка на ДТЕК Дніпро (компанию убрали) остаётся в базе, но нигде не показывается; старые кнопки ничего не делают
 await db.toggleSubscription(222, 'dtek_dnem', '4.2');
 let edits = tg.sent.filter((m) => m.type === 'edit').length;
 await bot.handleUpdate(click(NEIGHBOR, 'p:dtek_dnem'));
 await bot.handleUpdate(click(NEIGHBOR, 'g:dtek_dnem:1.1'));
-assert.equal(tg.sent.filter((m) => m.type === 'edit').length, edits, 'меню ДТЕК Дніпро не открывается');
+await bot.handleUpdate(click(NEIGHBOR, 'p:cek'));
+await bot.handleUpdate(click(NEIGHBOR, 'g:cek:3.1'));
+assert.equal(tg.sent.filter((m) => m.type === 'edit').length, edits, 'меню ДТЕК Дніпро и ЦЕК не открываются');
+assert.deepEqual((await db.getSubscriptions(222)).filter((s) => s.provider === 'cek').map((s) => s.grp), ['1.1'], 'кнопка ЦЕК не добавила подписку');
 assert.deepEqual((await db.getSubscriptions(222)).filter((s) => s.provider === 'dtek_dnem').map((s) => s.grp), ['4.2'], 'подписка не тронута');
-// Повторный /start с подписками показывает подписки и список компаний
+// Повторный /start с подписками — подгруппы ДТЕК с отмеченными своими
 await bot.handleUpdate(msg(NEIGHBOR, '/start'));
-assert.match(last(222).text, /Твои подписки:<\/b> ДТЕК Одеса 6.2, ЦЕК 3.1\n/);
+assert.deepEqual(last(222).extra.reply_markup.inline_keyboard.flat().filter((b) => /✅/.test(b.text)).map((b) => b.text), ['✅ 3.1', '✅ 6.2']);
 
 // /now с картинкой: checker положил в базу картинку текущего графика ДТЕК 6.2 → фото с подписью, остальные — текстом.
 // Первый раз бот загружает картинку сам и запоминает file_id, дальше шлёт по нему (без служебных сообщений админу).
@@ -85,18 +92,18 @@ await db.saveImage('now:dtek:6.2:light', ver62, Buffer.from('light-png'));
 let mark = tg.sent.length;
 await bot.handleUpdate(msg(NEIGHBOR, '/now'));
 let nowMsgs = tg.sent.slice(mark);
-assert.deepEqual(nowMsgs.map((m) => m.type), ['photo', 'message']);
-assert.equal(nowMsgs[0].photo, '<upload 8 bytes>', 'первый показ — загрузка картинки из базы');
-assert.match(nowMsgs[0].caption, /ДТЕК Одеса · подгруппа 6\.2[\s\S]*10:00–13:00/);
-assert.match(nowMsgs[1].text, /ЦЕК · подгруппа 3\.1/);
-assert.ok(!nowMsgs.some((m) => /Дніпро/.test(m.text || m.caption || '')), 'ДТЕК Дніпро в /now не показывается');
+assert.deepEqual(nowMsgs.map((m) => m.type), ['message', 'photo']);
+assert.equal(nowMsgs[1].photo, '<upload 8 bytes>', 'первый показ — загрузка картинки из базы');
+assert.match(nowMsgs[1].caption, /ДТЕК Одеса · подгруппа 6\.2[\s\S]*10:00–13:00/);
+assert.match(nowMsgs[0].text, /ДТЕК Одеса · подгруппа 3\.1/);
+assert.ok(!nowMsgs.some((m) => /Дніпро|ЦЕК/.test(m.text || m.caption || '')), 'ДТЕК Дніпро и ЦЕК в /now не показываются');
 assert.equal(nowMsgs[1].extra.reply_markup.inline_keyboard[0][0].callback_data, 'all', 'под последним сообщением — «Все графики»');
 assert.equal(nowMsgs[0].extra.reply_markup, undefined, 'кнопка только одна');
 assert.equal((await db.getImageInfo('now:dtek:6.2:dark')).fileId, 'FILE_ID_123', 'file_id запомнен');
 assert.ok(!tg.byChat(111).some((m) => m.type === 'photo' || m.type === 'delete'), 'админу ничего не приходит');
 mark = tg.sent.length;
 await bot.handleUpdate(msg(NEIGHBOR, '/now'));
-assert.equal(tg.sent.slice(mark)[0].photo, 'FILE_ID_123', 'второй раз — по file_id');
+assert.equal(tg.sent.slice(mark)[1].photo, 'FILE_ID_123', 'второй раз — по file_id');
 // /theme: по умолчанию тёмная; переключение на светлую → /now шлёт светлую картинку
 await bot.handleUpdate(msg(NEIGHBOR, '/theme'));
 assert.match(last(222).text, /Тема картинки графика[\s\S]*Сейчас: <b>🌙 Тёмная/);
@@ -108,7 +115,7 @@ assert.equal(last(222).extra.reply_markup.inline_keyboard[0][1].text, '✅ ☀�
 assert.equal((await db.getUser(222)).theme, 'light');
 mark = tg.sent.length;
 await bot.handleUpdate(msg(NEIGHBOR, '/now'));
-assert.equal(tg.sent.slice(mark)[0].photo, '<upload 9 bytes>', 'светлая картинка');
+assert.equal(tg.sent.slice(mark)[1].photo, '<upload 9 bytes>', 'светлая картинка');
 await bot.handleUpdate(click(NEIGHBOR, 't:sepia')); // чужое значение не сохраняется
 assert.equal((await db.getUser(222)).theme, 'light');
 await bot.handleUpdate(click(NEIGHBOR, 't:dark'));
@@ -119,26 +126,27 @@ mark = tg.sent.length;
 await bot.handleUpdate(msg(NEIGHBOR, '/now'));
 nowMsgs = tg.sent.slice(mark);
 assert.deepEqual(nowMsgs.map((m) => m.type), ['message'], 'устаревшую картинку не показываем');
-assert.match(nowMsgs[0].text, /ДТЕК Одеса · подгруппа 6\.2[\s\S]*ЦЕК/);
+assert.match(nowMsgs[0].text, /ДТЕК Одеса · подгруппа 3\.1[\s\S]*ДТЕК Одеса · подгруппа 6\.2/);
 
 // «Все графики»: сводок ещё нет → честно говорим, что готовится
 await bot.handleUpdate(click(NEIGHBOR, 'all'));
 assert.match(last(222).text, /ещё готовится/);
-// checker нарисовал сводку ДТЕК Одеса с подсветкой 6.2 и сводку ЦЕК без подсветки (с подсветкой 3.1 пока нет)
-await db.saveImage(`all:dtek:${today}:dark:6.2`, 'v1', Buffer.from('all-dtek'));
-await db.saveImage(`all:cek:${today}:dark:`, 'v1', Buffer.from('all-cek-plain'));
+// checker нарисовал сводку ДТЕК Одеса без подсветки; сводка с подсветкой 3.1 и 6.2 ещё не готова → показываем общую
+await db.saveImage(`all:dtek:${today}:dark:`, 'v1', Buffer.from('all-dtek-plain'));
+mark = tg.sent.length;
+await bot.handleUpdate(msg(NEIGHBOR, '/all'));
+assert.deepEqual(tg.sent.slice(mark).map((m) => `${m.type}:${m.photo}`), ['photo:<upload 14 bytes>']);
+await db.saveImage(`all:dtek:${today}:dark:3.1,6.2`, 'v1', Buffer.from('all-dtek'));
 mark = tg.sent.length;
 await bot.handleUpdate(msg(NEIGHBOR, '/all'));
 const overview = tg.sent.slice(mark);
-assert.deepEqual(overview.map((m) => `${m.type}:${m.photo}`), ['photo:<upload 8 bytes>', 'photo:<upload 13 bytes>']);
-assert.match(overview[0].caption, /Все подгруппы<\/b> — ДТЕК Одеса[\s\S]*подсвечена: 6\.2[\s\S]*Обновлено: 06\.12\.2026 15:03/);
-assert.match(overview[1].caption, /Все подгруппы<\/b> — ЦЕК/, 'без подсветки, если своей сводки ещё нет');
+assert.deepEqual(overview.map((m) => `${m.type}:${m.photo}`), ['photo:<upload 8 bytes>'], 'своя сводка с подсветкой; ЦЕК нет');
+assert.match(overview[0].caption, /Все подгруппы<\/b> — ДТЕК Одеса[\s\S]*подсвечена: 3\.1, 6\.2[\s\S]*Обновлено: 06\.12\.2026 15:03/);
 // Сайт ДТЕК не отвечает (checker уже предупредил подписчиков) → в /now пометка, что график может быть устаревшим
 await db.setMeta('fail:dtek', { count: 5, alerted: false, usersWarned: true, since: new Date().toISOString() });
 mark = tg.sent.length;
 await bot.handleUpdate(msg(NEIGHBOR, '/now'));
-assert.match(tg.sent.slice(mark)[0].text, /ДТЕК Одеса · подгруппа 6\.2[\s\S]*Сайт ДТЕК Одеса сейчас недоступен/);
-assert.doesNotMatch(tg.sent.slice(mark)[0].text, /ЦЕК сейчас недоступен/);
+assert.match(tg.sent.slice(mark)[0].text, /ДТЕК Одеса · подгруппа 3\.1[\s\S]*Сайт ДТЕК Одеса сейчас недоступен/);
 await db.setMeta('fail:dtek', { count: 0, alerted: false });
 
 // Приглашение
@@ -194,7 +202,7 @@ assert.equal((await db.getSubscriptions(333)).length, 0);
 // /address: компания → город кнопкой → улица → дом
 await bot.handleUpdate(msg(FRIEND, '/address'));
 assert.match(last(333).text, /Мой адрес[\s\S]*Выбери компанию/);
-assert.deepEqual(last(333).extra.reply_markup.inline_keyboard.map((r) => r[0].callback_data), ['a:p:dtek:1'], 'ЦЕК адрес не поддерживает');
+assert.deepEqual(last(333).extra.reply_markup.inline_keyboard.map((r) => r[0].callback_data), ['a:p:dtek:1']);
 await bot.handleUpdate(click(FRIEND, 'a:p:dtek'));
 assert.equal(last(333).extra.reply_markup.inline_keyboard[0][0].text, 'м. Одеса');
 await bot.handleUpdate(click(FRIEND, 'a:city'));
