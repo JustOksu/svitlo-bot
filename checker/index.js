@@ -20,6 +20,17 @@ import { THEMES, themeOf, nowImageKey, overviewKey } from '../lib/render.js';
 
 const env = process.env;
 
+// Лог Actions публичный: от Telegram id (любое число от 6 цифр) остаются последние три цифры
+export const maskIds = (text) => String(text).replace(/\d{6,}/g, (n) => `…${n.slice(-3)}`);
+
+// Тексты «не найдено» содержат улицу и дом — в лог идёт только причина
+const addressProblem = (error) => (/^Адрес не найден/.test(error) ? 'адрес не найден' : /^Улица «/.test(error) ? 'дом не найден' : error.split('\n')[0]);
+
+function maskedLog(log) {
+  const wrap = (method) => (...args) => log[method](...args.map(maskIds));
+  return { log: wrap('log'), error: wrap('error') };
+}
+
 // Поле resend_to ручного запуска (check.yml): id читается из файла события, чтобы не попасть в публичный лог
 export function resendTarget(file = env.GITHUB_EVENT_PATH) {
   try {
@@ -47,7 +58,8 @@ export function readConfig() {
 }
 
 // Зависимости передаются снаружи, чтобы checker можно было прогнать в тесте без сети и базы.
-export async function runCheck({ db = realDb, tg, sources, backups = {}, render, renderOverview, config = readConfig(), now = new Date(), log = console, sleep, clock }) {
+export async function runCheck({ db = realDb, tg, sources, backups = {}, render, renderOverview, config = readConfig(), now = new Date(), log: rawLog = console, sleep, clock }) {
+  const log = maskedLog(rawLog);
   await db.migrate();
   const today = kyivDate(now);
   const tomorrow = addDays(today, 1);
@@ -354,14 +366,14 @@ async function subscriberIds(db, providerId) {
   return new Set((await db.activeSubscriptionGroups()).filter((r) => r.provider === providerId).flatMap((r) => r.chat_ids.map(Number)));
 }
 
-// Возвращает тех, кому не дошло из-за сбоя сети. Лог публичный — от id только последние цифры.
+// Возвращает тех, кому не дошло из-за сбоя сети.
 async function sendToAll({ db, tg, log, ids, text }) {
   const failed = [];
   for (const chatId of ids) {
     try {
       await tg.sendMessage(chatId, text);
     } catch (err) {
-      log.error(`предупреждение …${String(chatId).slice(-3)}: ${err.message}`);
+      log.error(`предупреждение ${chatId}: ${err.message}`);
       if (err.userGone) await db.setUserStatus(chatId, 'gone');
       else failed.push(chatId);
     }
@@ -529,7 +541,7 @@ ${escapeHtml(addressLabel(row, home))}
     state.error = null;
     state.errorSent = false;
   } else if (found.error) {
-    log.error(`address ${chatId}: ${found.error}`);
+    log.error(`address ${chatId}: ${addressProblem(found.error)}`);
     // Дом уже находили — это сбой сайта, а не ошибка в адресе: не тревожим человека
     if (!state.found) {
       state.error = found.error;
@@ -565,7 +577,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       renderOverview: async (payload) => renderOverviewPng(await getBrowser(), payload),
     });
   } catch (err) {
-    console.error(err);
+    // Только стек: в остальных полях ошибки базы бывают данные пользователей
+    console.error(maskIds([err?.stack || err, err?.cause?.stack].filter(Boolean).join('\nПричина: ')));
     process.exitCode = 1;
   } finally {
     if (browser) await browser.close();

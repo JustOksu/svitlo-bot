@@ -1,7 +1,7 @@
 // Полный цикл checker'а: источники → сравнение с базой → рассылка подписчикам → адрес админа.
 import assert from 'node:assert/strict';
 import { memoryDb, fakeTelegram } from './helpers.js';
-import { runCheck } from '../checker/index.js';
+import { runCheck, maskIds } from '../checker/index.js';
 import { intervalsToSlots } from '../lib/schedule.js';
 
 const db = await memoryDb();
@@ -422,4 +422,29 @@ await db.deleteAddress(111);
 tg = fakeTelegram();
 await run(tg);
 assert.equal(await db.getAddress(111), null);
+
+// Лог публичный: полных id нет ни в одной строке, даже внутри текста ошибки
+const lines = [];
+const spy = { log: (...a) => lines.push(a.join(' ')), error: (...a) => lines.push(a.join(' ')) };
+await db.upsertUser({ chatId: 123456789, name: 'Лог', username: null, status: 'active' });
+await db.toggleSubscription(123456789, 'dtek', '6.2');
+await db.setMeta('emergency:dtek', {});
+kind = 'active';
+backups = { dtek: async () => ({ ...(await plain()), at: new Date(), emergency: kind }) };
+dtekFails = true;
+tg = flaky(new Set([111, 222, 123456789]));
+const failing = tg.sendMessage;
+tg.sendMessage = (id, ...rest) => failing(id, ...rest).catch((e) => { throw new Error(`${e.message} chat ${id}`); });
+await runCheck({ db, tg, sources, backups, render, renderOverview, config, now, log: spy });
+assert.ok(lines.some((l) => l.includes('предупреждение …789: fetch failed chat …789')), lines.join('\n'));
+assert.doesNotMatch(lines.join('\n'), /\d{6,}/);
+// Адрес не попадает в лог, когда ДТЕК его не нашёл
+dtekFails = false;
+await db.saveAddress({ chatId: 123456789, provider: 'dtek', city: 'м. Одеса', street: 'вул. Секретна', house: '77' });
+const lost = { dtek: async (opts) => ({ ...(await sources.dtek(opts)), homes: Object.fromEntries((opts.addresses || []).map((a) => [a.key, { error: `Адрес не найден на сайте ДТЕК. Пробовал: ${a.city}, ${a.street}, ${a.house}` }])) }) };
+lines.length = 0;
+await runCheck({ db, tg: fakeTelegram(), sources: lost, backups, render, renderOverview, config, now, log: spy });
+assert.ok(lines.includes('address …789: адрес не найден'), lines.join('\n'));
+assert.doesNotMatch(lines.join('\n'), /Секретна|77/);
+assert.equal(maskIds('announce -1001234567890: x; 30.12.2026 22:31, 116 подряд'), 'announce -…890: x; 30.12.2026 22:31, 116 подряд');
 console.log('checker: ok');
