@@ -224,6 +224,50 @@ tg = fakeTelegram();
 await run(tg);
 await run(tg);
 assert.deepEqual(texts(tg, BACKUP), [111, 222]);
+// 5б) Экстренные отключения: одно сообщение в начале, «канал не прочитался» — не отмена, одно сообщение в конце
+let kind = 'partial';
+const plain = backups.dtek;
+let shift = '14:00';
+backups = { dtek: async () => ({ ...(await plain()), emergency: kind, byGroup: { ...backupDays, '6.2': [{ date: TODAY, slots: intervalsToSlots([{ from: '10:00', to: shift }]) }] } }) };
+const START = /Возможны отключения вне графика|Экстренные отключения в Одесской области/;
+const END = /Экстренные отключения отменены|Новых сообщений об экстренных/;
+tg = fakeTelegram();
+await run(tg);
+assert.deepEqual(texts(tg, /Возможны отключения вне графика<\/b>[\s\S]*части Одесской области/), [111, 222]);
+kind = 'active';
+await run(tg);
+kind = 'unknown';
+await run(tg);
+kind = 'active';
+await run(tg);
+await run(tg);
+assert.equal(texts(tg, START).length, 2, 'усиление и скачки — без новых сообщений');
+assert.equal((await db.getMeta('emergency:dtek')).kind, 'active');
+// График изменился во время экстренных отключений — в подписи предупреждение
+shift = '15:00';
+tg = fakeTelegram();
+await run(tg);
+assert.match(notifications(tg)[0].caption, /10:00–15:00[\s\S]*график сейчас не действует/);
+kind = 'none';
+tg = fakeTelegram();
+await run(tg);
+await run(tg);
+assert.deepEqual(texts(tg, /Экстренные отключения отменены/), [111, 222]);
+// Без объявления об отмене: предупреждение держится emergencyKeep (8) проверок
+kind = 'active';
+tg = fakeTelegram();
+await run(tg);
+assert.deepEqual(texts(tg, /Экстренные отключения в Одесской области/), [111, 222]);
+kind = 'unknown';
+for (let i = 0; i < 7; i++) await run(tg);
+assert.deepEqual(texts(tg, END), []);
+await run(tg);
+await run(tg);
+assert.deepEqual(texts(tg, /Новых сообщений об экстренных/), [111, 222]);
+backups = { dtek: plain };
+shift = '14:00';
+await run(fakeTelegram());
+
 // Сайт открылся
 dtekFails = false;
 tg = fakeTelegram();

@@ -9,7 +9,7 @@
 import * as realDb from '../lib/db.js';
 import { PROVIDERS, GROUPS, REMOVED_PROVIDERS } from '../lib/providers.js';
 import { diffDays, fingerprint, kyivDate, addDays, daysKey } from '../lib/schedule.js';
-import { buildCaption, buildOutageText, escapeHtml, addressLabel } from '../lib/message.js';
+import { buildCaption, buildOutageText, escapeHtml, addressLabel, emergencyNote, emergencyText, emergencyOverText } from '../lib/message.js';
 import { createTelegram } from '../lib/telegram.js';
 import { BOT_COMMANDS } from '../lib/commands.js';
 import { parseAdmins } from '../lib/bot.js';
@@ -27,6 +27,8 @@ export function readConfig() {
     failAlertAfter: Number(env.FAIL_ALERT_AFTER || 6),
     // Подписчикам — после N неудачных проверок подряд (4 × 15 минут ≈ час), чтобы не тревожить из-за короткого сбоя
     userAlertAfter: Number(env.USER_ALERT_AFTER || 4),
+    // Нет вестей об экстренных отключениях N проверок подряд (8 × 15 минут = 2 часа) — снять предупреждение
+    emergencyKeep: Number(env.EMERGENCY_KEEP || 8),
     // Напоминания, которые наступят в ближайшие N минут, checker ждёт и отправляет точно ко времени (0 — не ждать)
     remindAheadMin: Number(env.REMIND_AHEAD_MIN || 0),
     chromePath: env.CHROME_PATH || undefined,
@@ -91,6 +93,7 @@ export async function runCheck({ db = realDb, tg, sources, backups = {}, render,
 
   // ---------- 1. Источники ----------
   const results = {};
+  const emergency = {}; // что известно об экстренных отключениях: active | partial | none | unknown
   for (const providerId of Object.keys(PROVIDERS)) {
     const failKey = `fail:${providerId}`;
     const fail = await db.getMeta(failKey, { count: 0, alerted: false });
@@ -101,6 +104,7 @@ export async function runCheck({ db = realDb, tg, sources, backups = {}, render,
         // Свежее того, что бот уже взял с сайта, там ничего нет — иначе прислали бы старый график как «изменение»
         const fresh = backup.at > new Date(fail.since);
         if (fresh) results[providerId] = backup;
+        emergency[providerId] = backup.emergency;
         log.log(`${providerId}: резервный источник — ${fresh ? 'график взят' : 'новее ничего нет'}`);
         return true;
       } catch (err) {
@@ -110,6 +114,7 @@ export async function runCheck({ db = realDb, tg, sources, backups = {}, render,
     };
     try {
       results[providerId] = await sources[providerId]({ today, tomorrow, addresses: lookups[providerId] || [] });
+      emergency[providerId] = 'unknown'; // на самом сайте такой пометки нет
       if (fail.alerted) await notifyAdmins(`✅ ${PROVIDERS[providerId].short}: данные снова получаются.`);
       if (fail.usersWarned || fail.backupTold) await notifySubscribers({ db, tg, log, providerId, text: siteBackText(PROVIDERS[providerId], !fail.usersWarned) });
       if (fail.count) await db.setMeta(failKey, { count: 0, alerted: false });
@@ -145,6 +150,8 @@ export async function runCheck({ db = realDb, tg, sources, backups = {}, render,
     }
   }
 
+  for (const [providerId, kind] of Object.entries(emergency)) await checkEmergency({ db, tg, log, providerId, kind, config, now });
+
   // ---------- 2. Адреса пользователей: аварийные отключения по дому ----------
   for (const row of addressRows) {
     const found = results[row.provider]?.homes?.[addressKey(row)];
@@ -162,6 +169,7 @@ export async function runCheck({ db = realDb, tg, sources, backups = {}, render,
   for (const [providerId, result] of Object.entries(results)) {
     const provider = PROVIDERS[providerId];
     if (result.update) await db.setMeta(`update:${providerId}`, result.update);
+    const warning = emergencyNote(await db.getMeta(`emergency:${providerId}`));
     const changedGroups = []; // для лога: что изменилось на сайте, даже если у подгруппы нет подписчиков
     for (const grp of GROUPS) {
       const days = (result.byGroup[grp] || [])
@@ -175,7 +183,7 @@ export async function runCheck({ db = realDb, tg, sources, backups = {}, render,
 
       if (changed.length && subs.length) {
         const payload = { provider, group: grp, days, changed, update: result.update };
-        const caption = buildCaption(payload);
+        const caption = buildCaption(payload) + warning;
         const photos = {}; // картинка в каждой нужной теме рисуется один раз
         for (const { chatId, theme } of subs) {
           try {
@@ -307,7 +315,25 @@ export function siteBackText(provider, afterBackup = false) {
   return `✅ <b>Сайт ${escapeHtml(provider.short)} снова доступен</b>\n\nПроверка графиков возобновлена. Если график изменился, пришлю его отдельным сообщением.`;
 }
 
-async function notifySubscribers({ db, tg, log, providerId, text }) {
+// Экстренные отключения по области: одно сообщение, когда начались, и одно, когда закончились.
+// «unknown» не отмена: канал ДТЕК мог просто не прочитаться, поэтому предупреждение держится ещё emergencyKeep проверок.
+async function checkEmergency({ db, tg, log, providerId, kind, config, now }) {
+  const key = `emergency:${providerId}`;
+  const state = await db.getMeta(key);
+  const notify = (text) => notifySubscribers({ db, tg, log, providerId, text, about: 'об экстренных отключениях' });
+  if (kind === 'active' || kind === 'partial') {
+    if (state?.kind === kind && !state.unknown) return;
+    if (!state?.kind) await notify(emergencyText(PROVIDERS[providerId], kind));
+    await db.setMeta(key, { kind, since: state?.since || now.toISOString(), unknown: 0 });
+  } else if (state?.kind) {
+    const unknown = kind === 'none' ? 0 : (state.unknown || 0) + 1;
+    if (kind !== 'none' && unknown < (config.emergencyKeep ?? 8)) return db.setMeta(key, { ...state, unknown });
+    await notify(emergencyOverText(kind === 'none'));
+    await db.setMeta(key, {});
+  }
+}
+
+async function notifySubscribers({ db, tg, log, providerId, text, about = 'о состоянии сайта' }) {
   const ids = new Set();
   for (const r of await db.activeSubscriptionGroups()) if (r.provider === providerId) for (const id of r.chat_ids) ids.add(Number(id));
   for (const chatId of ids) {
@@ -318,7 +344,7 @@ async function notifySubscribers({ db, tg, log, providerId, text }) {
       if (err.userGone) await db.setUserStatus(chatId, 'gone');
     }
   }
-  log.log(`${PROVIDERS[providerId].short}: подписчикам о состоянии сайта — ${ids.size}`);
+  log.log(`${PROVIDERS[providerId].short}: подписчикам ${about} — ${ids.size}`);
 }
 
 // Каждое объявление уходит всем активным пользователям один раз (отметка в meta ставится до рассылки,

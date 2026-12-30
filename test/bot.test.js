@@ -156,6 +156,14 @@ assert.match(last(222).text, /Дом найден[\s\S]*6\.2[\s\S]*времен�
 assert.doesNotMatch(last(222).text, /Слежу/);
 await bot.handleUpdate(msg(NEIGHBOR, '/now'));
 assert.doesNotMatch(last(222).text || last(222).caption, /недоступен/, 'график свежий — пометки нет');
+await db.setMeta('emergency:dtek', { kind: 'active' });
+await bot.handleUpdate(msg(NEIGHBOR, '/now'));
+assert.match(last(222).text || last(222).caption, /Экстренные отключения: график сейчас не действует/);
+await bot.handleUpdate(msg(NEIGHBOR, '/all'));
+assert.match(last(222).text || last(222).caption, /график сейчас не действует/);
+await db.setMeta('emergency:dtek', {});
+await bot.handleUpdate(msg(NEIGHBOR, '/now'));
+assert.doesNotMatch(last(222).text || last(222).caption, /Экстренные/);
 await db.setMeta('fail:dtek', { count: 0, alerted: false });
 await bot.handleUpdate(msg(NEIGHBOR, '/address'));
 assert.match(last(222).text, /Слежу за аварийными/);
