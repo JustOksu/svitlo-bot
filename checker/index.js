@@ -6,6 +6,7 @@
 //    Адрес из секретов DTEK_STREET/DTEK_HOUSE один раз переносится в базу как адрес первого админа.
 // 5) напоминает за 15–60 минут до отключения тем, кто включил /remind; 6) разовые объявления о новых функциях.
 //    Картинка рисуется в теме пользователя (/theme): тёмная по умолчанию или светлая.
+import { readFileSync } from 'node:fs';
 import * as realDb from '../lib/db.js';
 import { PROVIDERS, GROUPS, REMOVED_PROVIDERS } from '../lib/providers.js';
 import { diffDays, fingerprint, kyivDate, addDays, daysKey } from '../lib/schedule.js';
@@ -18,6 +19,15 @@ import { sendReminders } from '../lib/reminders.js';
 import { THEMES, themeOf, nowImageKey, overviewKey } from '../lib/render.js';
 
 const env = process.env;
+
+// Поле resend_to ручного запуска (check.yml): id читается из файла события, чтобы не попасть в публичный лог
+export function resendTarget(file = env.GITHUB_EVENT_PATH) {
+  try {
+    return Number(JSON.parse(readFileSync(file, 'utf8')).inputs?.resend_to) || null;
+  } catch {
+    return null;
+  }
+}
 
 export function readConfig() {
   return {
@@ -32,6 +42,7 @@ export function readConfig() {
     // Напоминания, которые наступят в ближайшие N минут, checker ждёт и отправляет точно ко времени (0 — не ждать)
     remindAheadMin: Number(env.REMIND_AHEAD_MIN || 0),
     chromePath: env.CHROME_PATH || undefined,
+    resendTo: resendTarget(),
   };
 }
 
@@ -93,6 +104,8 @@ export async function runCheck({ db = realDb, tg, sources, backups = {}, render,
 
   // ---------- 1. Источники ----------
   const results = {};
+  const missed = {}; // предупреждения, не дошедшие в прошлую проверку
+  for (const id of Object.keys(PROVIDERS)) missed[id] = await db.getMeta(`retry:${id}`, {});
   const emergency = {}; // что известно об экстренных отключениях: active | partial | none | unknown
   for (const providerId of Object.keys(PROVIDERS)) {
     const failKey = `fail:${providerId}`;
@@ -151,6 +164,7 @@ export async function runCheck({ db = realDb, tg, sources, backups = {}, render,
   }
 
   for (const [providerId, kind] of Object.entries(emergency)) await checkEmergency({ db, tg, log, providerId, kind, config, now });
+  for (const [providerId, topics] of Object.entries(missed)) await resendMissed({ db, tg, log, providerId, topics, config });
 
   // ---------- 2. Адреса пользователей: аварийные отключения по дому ----------
   for (const row of addressRows) {
@@ -320,7 +334,7 @@ export function siteBackText(provider, afterBackup = false) {
 async function checkEmergency({ db, tg, log, providerId, kind, config, now }) {
   const key = `emergency:${providerId}`;
   const state = await db.getMeta(key);
-  const notify = (text) => notifySubscribers({ db, tg, log, providerId, text, about: 'об экстренных отключениях' });
+  const notify = (text) => notifySubscribers({ db, tg, log, providerId, text, topic: 'emergency' });
   if (kind === 'active' || kind === 'partial') {
     if (state?.kind === kind && !state.unknown) return;
     if (!state?.kind) await notify(emergencyText(PROVIDERS[providerId], kind));
@@ -333,18 +347,62 @@ async function checkEmergency({ db, tg, log, providerId, kind, config, now }) {
   }
 }
 
-async function notifySubscribers({ db, tg, log, providerId, text, about = 'о состоянии сайта' }) {
-  const ids = new Set();
-  for (const r of await db.activeSubscriptionGroups()) if (r.provider === providerId) for (const id of r.chat_ids) ids.add(Number(id));
+const TOPICS = { site: 'о состоянии сайта', emergency: 'об экстренных отключениях' };
+const RESEND_MS = 3 * 3600_000; // дольше не повторяем: предупреждение уже неактуально
+
+async function subscriberIds(db, providerId) {
+  return new Set((await db.activeSubscriptionGroups()).filter((r) => r.provider === providerId).flatMap((r) => r.chat_ids.map(Number)));
+}
+
+// Возвращает тех, кому не дошло из-за сбоя сети. Лог публичный — от id только последние цифры.
+async function sendToAll({ db, tg, log, ids, text }) {
+  const failed = [];
   for (const chatId of ids) {
     try {
       await tg.sendMessage(chatId, text);
     } catch (err) {
-      log.error(`site-status ${chatId}: ${err.message}`);
+      log.error(`предупреждение …${String(chatId).slice(-3)}: ${err.message}`);
       if (err.userGone) await db.setUserStatus(chatId, 'gone');
+      else failed.push(chatId);
     }
   }
-  log.log(`${PROVIDERS[providerId].short}: подписчикам ${about} — ${ids.size}`);
+  return failed;
+}
+
+// Новое предупреждение заменяет недосланное по той же теме: после «отменены» незачем досылать «начались»
+async function saveMissed(db, providerId, topic, entry) {
+  const { [topic]: old, ...rest } = await db.getMeta(`retry:${providerId}`, {});
+  if (old || entry) await db.setMeta(`retry:${providerId}`, entry ? { ...rest, [topic]: entry } : rest);
+}
+
+async function notifySubscribers({ db, tg, log, providerId, text, topic = 'site' }) {
+  const ids = await subscriberIds(db, providerId);
+  const failed = await sendToAll({ db, tg, log, ids, text });
+  await saveMissed(db, providerId, topic, failed.length ? { text, ids: failed, at: new Date().toISOString() } : null);
+  log.log(`${PROVIDERS[providerId].short}: подписчикам ${TOPICS[topic]} — ${ids.size - failed.length} из ${ids.size}`);
+}
+
+// Досылает то, что не дошло в прошлую проверку, и действующее предупреждение — тому, кого указали при ручном запуске.
+async function resendMissed({ db, tg, log, providerId, topics, config }) {
+  const queue = Object.entries(topics);
+  const state = config.resendTo && (await db.getMeta(`emergency:${providerId}`));
+  if (state?.kind) queue.push(['emergency', { text: emergencyText(PROVIDERS[providerId], state.kind), ids: [config.resendTo], manual: true }]);
+  if (!queue.length) return;
+  const subscribers = await subscriberIds(db, providerId);
+  for (const [topic, entry] of queue) {
+    if (!entry.manual) {
+      // В этой проверке по теме уже ушло новое сообщение
+      if ((await db.getMeta(`retry:${providerId}`, {}))[topic]?.at !== entry.at) continue;
+      if (Date.now() - new Date(entry.at) > RESEND_MS) {
+        await saveMissed(db, providerId, topic, null);
+        continue;
+      }
+    }
+    const ids = entry.ids.filter((id) => subscribers.has(Number(id)));
+    const failed = await sendToAll({ db, tg, log, ids, text: entry.text });
+    if (!entry.manual) await saveMissed(db, providerId, topic, failed.length ? { ...entry, ids: failed } : null);
+    log.log(`${PROVIDERS[providerId].short}: дослано ${TOPICS[topic]} — ${ids.length - failed.length} из ${ids.length}`);
+  }
 }
 
 // Каждое объявление уходит всем активным пользователям один раз (отметка в meta ставится до рассылки,

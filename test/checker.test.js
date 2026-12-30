@@ -225,6 +225,15 @@ await run(tg);
 await run(tg);
 assert.deepEqual(texts(tg, BACKUP), [111, 222]);
 // 5б) Экстренные отключения: одно сообщение в начале, «канал не прочитался» — не отмена, одно сообщение в конце
+const flaky = (failFor) => {
+  const t = fakeTelegram();
+  const send = t.sendMessage;
+  t.sendMessage = async (id, ...rest) => {
+    if (failFor.has(Number(id))) throw new Error('fetch failed');
+    return send(id, ...rest);
+  };
+  return t;
+};
 let kind = 'partial';
 const plain = backups.dtek;
 let shift = '14:00';
@@ -264,6 +273,37 @@ assert.deepEqual(texts(tg, END), []);
 await run(tg);
 await run(tg);
 assert.deepEqual(texts(tg, /Новых сообщений об экстренных/), [111, 222]);
+// Не дошло из-за сети → повтор при следующей проверке, только этому человеку и один раз
+kind = 'active';
+const failFor = new Set([222]);
+tg = flaky(failFor);
+await run(tg);
+assert.deepEqual(texts(tg, START), [111]);
+await run(tg); // сеть у 222 всё ещё лежит
+failFor.clear();
+await run(tg);
+await run(tg);
+assert.deepEqual(texts(tg, START), [111, 222]);
+// Дослать вручную: только подписчику и только пока предупреждение действует
+tg = fakeTelegram();
+const runWith = (t, over) => runCheck({ db, tg: t, sources, backups, render, renderOverview, config: { ...config, ...over }, now, log: quiet });
+await runWith(tg, { resendTo: 222 });
+await runWith(tg, { resendTo: 987654 });
+assert.deepEqual(texts(tg, START), [222]);
+// «Отменены» заменяет недосланное «начались»
+kind = 'none';
+tg = fakeTelegram();
+await run(tg);
+kind = 'active';
+failFor.add(222);
+await run(flaky(failFor));
+kind = 'none';
+tg = fakeTelegram();
+await run(tg);
+await runWith(tg, { resendTo: 222 });
+assert.deepEqual(texts(tg, START), [], 'устаревшее не досылаем');
+assert.deepEqual(texts(tg, /отменены/), [111, 222]);
+assert.deepEqual(await db.getMeta('retry:dtek', {}), {});
 backups = { dtek: plain };
 shift = '14:00';
 await run(fakeTelegram());

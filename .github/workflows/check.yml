@@ -6,7 +6,12 @@ on:
     # Здесь только запасной раз в час: расписание GitHub не гарантировано, а лишние запуски будят базу Neon
     # и тратят её бесплатный лимит (100 CU-часов в месяц).
     - cron: '23 * * * *'
-  workflow_dispatch: {}       # ручной запуск: кнопка Run workflow или API (cron-job.org)
+  workflow_dispatch:          # ручной запуск: кнопка Run workflow или API (cron-job.org)
+    inputs:
+      # Не передавать через env или run: лог публичный. checker читает значение из файла события.
+      resend_to:
+        description: 'Telegram id подписчика, которому дослать действующее предупреждение об экстренных отключениях'
+        required: false
 
 concurrency:
   group: svitlo-check
