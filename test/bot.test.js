@@ -147,7 +147,19 @@ await db.setMeta('fail:dtek', { count: 5, alerted: false, usersWarned: true, sin
 mark = tg.sent.length;
 await bot.handleUpdate(msg(NEIGHBOR, '/now'));
 assert.match(tg.sent.slice(mark)[0].text, /ДТЕК Одеса · подгруппа 3\.1[\s\S]*Сайт ДТЕК Одеса сейчас недоступен/);
+// /address: графики идут из резервного источника, но данных по домам нет — не обещаем, что следим
+await db.saveAddress({ chatId: 222, provider: 'dtek', city: 'м. Одеса', street: 'вул. Тестова', house: '1' });
+await db.setAddressState(222, { found: { street: 'вул. Тестова', house: '1', queue: '6.2' } }, 1);
+await db.setMeta('fail:dtek', { count: 9, alerted: true, usersWarned: false, backupTold: true });
+await bot.handleUpdate(msg(NEIGHBOR, '/address'));
+assert.match(last(222).text, /Дом найден[\s\S]*6\.2[\s\S]*временно не отслеживаются/);
+assert.doesNotMatch(last(222).text, /Слежу/);
+await bot.handleUpdate(msg(NEIGHBOR, '/now'));
+assert.doesNotMatch(last(222).text || last(222).caption, /недоступен/, 'график свежий — пометки нет');
 await db.setMeta('fail:dtek', { count: 0, alerted: false });
+await bot.handleUpdate(msg(NEIGHBOR, '/address'));
+assert.match(last(222).text, /Слежу за аварийными/);
+await db.deleteAddress(222, 1);
 
 // Приглашение
 await bot.handleUpdate(msg(ADMIN, '/invite 2'));

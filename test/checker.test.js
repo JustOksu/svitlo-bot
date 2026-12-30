@@ -50,6 +50,7 @@ const sources = {
     return { byGroup: {}, unknown: [] };
   },
 };
+let backups = {}; // резервный источник графиков (сценарий 5а)
 const rendered = []; // что рисовалось: send|cache:подгруппа:тема
 const render = async (p) => {
   rendered.push(`${p.changed.length ? 'send' : 'cache'}:${p.group}:${p.theme}`);
@@ -61,7 +62,7 @@ const renderOverview = async (p) => {
   overviews.push(`${p.provider.id}:${p.date}:${p.theme}:${p.mine.join(',')}`);
   return Buffer.from('all');
 };
-const run = (tg) => runCheck({ db, tg, sources, render, renderOverview, config, now, log: quiet });
+const run = (tg) => runCheck({ db, tg, sources, backups, render, renderOverview, config, now, log: quiet });
 // Уведомления подписчикам (без тихой загрузки картинки для /now админу)
 const notifications = (t) => t.sent.filter((m) => m.type === 'photo' && !m.extra?.disable_notification);
 const ANNOUNCE = /Новое в боте: напоминание перед отключением/;
@@ -181,6 +182,66 @@ assert.deepEqual(tg.sent.filter((m) => /Сайт ДТЕК Одеса снова 
 tg = fakeTelegram();
 await run(tg);
 assert.ok(!tg.sent.some((m) => /снова доступен|недоступен/.test(m.text || '')), 'повторно не пишем');
+
+// 5а) Сайт закрыт для бота, но есть резервный источник
+const texts = (t, re) => t.sent.filter((m) => re.test(m.text || '')).map((m) => m.chatId).sort();
+const BACKUP = /временно идут из резервного источника/;
+const siteDays = dtekDays;
+const backupDays = { ...dtekDays, '6.2': dtekDays['6.2'].map((d) => (d.date === TODAY ? { ...d, slots: intervalsToSlots([{ from: '10:00', to: '14:00' }]) } : d)) };
+let backupAt = new Date(now.getTime() - 3600_000);
+let backupFails = false;
+backups = {
+  dtek: async () => {
+    if (backupFails) throw new Error('резервный источник ответил 500');
+    return { at: backupAt, byGroup: backupDays, update: '06.12.2026 16:00 (резервный источник)' };
+  },
+};
+dtekFails = true;
+tg = fakeTelegram();
+await run(tg);
+assert.equal(tg.sent.length, 0, 'в резервном источнике данные старше сбоя — старый график не рассылаем');
+backupAt = new Date(now.getTime() + 60_000);
+await run(tg);
+assert.deepEqual(notifications(tg).map((p) => p.chatId).sort(), [111, 222], 'новый график пришёл из резервного источника');
+assert.match(notifications(tg)[0].caption, /10:00–14:00[\s\S]*резервный источник/);
+assert.equal(tg.sent.filter((m) => /уже 2 проверок[\s\S]*Графики беру из резервного источника/.test(m.text || '')).length, 1);
+assert.deepEqual(texts(tg, BACKUP), [], 'из-за короткого сбоя подписчиков не тревожим');
+await run(tg);
+await run(tg);
+assert.deepEqual(texts(tg, BACKUP), [111, 222], 'о резервном источнике — один раз');
+assert.deepEqual(texts(tg, /недоступен/), []);
+// Резервный источник моргнул — тишина; пропал надолго — «сайт недоступен»; вернулся — снова сообщение о нём
+backupFails = true;
+tg = fakeTelegram();
+await run(tg);
+await run(tg);
+assert.equal(tg.sent.length, 0);
+await run(tg);
+await run(tg);
+assert.deepEqual(texts(tg, /Сайт ДТЕК Одеса недоступен/), [111, 222]);
+backupFails = false;
+tg = fakeTelegram();
+await run(tg);
+await run(tg);
+assert.deepEqual(texts(tg, BACKUP), [111, 222]);
+// Сайт открылся
+dtekFails = false;
+tg = fakeTelegram();
+await run(tg);
+await run(tg);
+assert.deepEqual(texts(tg, /снова доступен[\s\S]*напрямую с сайта/), [111, 222]);
+assert.equal(dtekDays, siteDays);
+// Как в базе 30.12.2026: подписчики уже предупреждены старой версией, резервный источник подключили только сейчас
+await db.setMeta('fail:dtek', { count: 110, alerted: true, usersWarned: true, since: new Date(now.getTime() - 26 * 3600_000).toISOString() });
+dtekFails = true;
+tg = fakeTelegram();
+await run(tg);
+await run(tg);
+assert.deepEqual(texts(tg, BACKUP), [111, 222]);
+assert.equal((await db.getMeta('fail:dtek')).usersWarned, false, 'пометка в /now снята');
+dtekFails = false;
+backups = {};
+await run(fakeTelegram());
 
 // 6) ДТЕК Дніпро бот больше не отслеживает: старая подписка остаётся в базе, но сайт не опрашивается и рассылки нет.
 // Тот же админ подписывается на ДТЕК Одеса 4.2 (18:00–21:00) — получает свой график.

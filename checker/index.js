@@ -1,5 +1,5 @@
 // Проверка графиков (запускается GitHub Actions по расписанию или вручную: node checker/index.js).
-// 1) забирает графики ДТЕК Одеса (через браузер) на сегодня и завтра;
+// 1) забирает графики ДТЕК Одеса (через браузер) на сегодня и завтра; сайт не пускает — берёт их из резервного источника;
 // 2) сравнивает с тем, что лежит в Neon;
 // 3) подписчикам изменившихся подгрупп отправляет картинку + текст;
 // 4) по адресам пользователей (/address) сообщает каждому об аварийных/экстренных отключениях по его дому.
@@ -34,7 +34,7 @@ export function readConfig() {
 }
 
 // Зависимости передаются снаружи, чтобы checker можно было прогнать в тесте без сети и базы.
-export async function runCheck({ db = realDb, tg, sources, render, renderOverview, config = readConfig(), now = new Date(), log = console, sleep, clock }) {
+export async function runCheck({ db = realDb, tg, sources, backups = {}, render, renderOverview, config = readConfig(), now = new Date(), log = console, sleep, clock }) {
   await db.migrate();
   const today = kyivDate(now);
   const tomorrow = addDays(today, 1);
@@ -94,22 +94,52 @@ export async function runCheck({ db = realDb, tg, sources, render, renderOvervie
   for (const providerId of Object.keys(PROVIDERS)) {
     const failKey = `fail:${providerId}`;
     const fail = await db.getMeta(failKey, { count: 0, alerted: false });
+    const tryBackup = async () => {
+      if (!backups[providerId]) return false;
+      try {
+        const backup = await backups[providerId]({ now });
+        // Свежее того, что бот уже взял с сайта, там ничего нет — иначе прислали бы старый график как «изменение»
+        const fresh = backup.at > new Date(fail.since);
+        if (fresh) results[providerId] = backup;
+        log.log(`${providerId}: резервный источник — ${fresh ? 'график взят' : 'новее ничего нет'}`);
+        return true;
+      } catch (err) {
+        log.error(`${providerId}: ${err.message}`);
+        return false;
+      }
+    };
     try {
       results[providerId] = await sources[providerId]({ today, tomorrow, addresses: lookups[providerId] || [] });
       if (fail.alerted) await notifyAdmins(`✅ ${PROVIDERS[providerId].short}: данные снова получаются.`);
-      if (fail.usersWarned) await notifySubscribers({ db, tg, log, providerId, text: siteBackText(PROVIDERS[providerId]) });
+      if (fail.usersWarned || fail.backupTold) await notifySubscribers({ db, tg, log, providerId, text: siteBackText(PROVIDERS[providerId], !fail.usersWarned) });
       if (fail.count) await db.setMeta(failKey, { count: 0, alerted: false });
     } catch (err) {
       fail.count += 1;
       fail.since ??= now.toISOString();
       log.error(`${providerId}: ошибка (${fail.count} подряд): ${err.message}`);
-      if (fail.count >= config.failAlertAfter && !fail.alerted) {
-        await notifyAdmins(`⚠️ ${PROVIDERS[providerId].short}: уже ${fail.count} проверок подряд не удаётся получить график.\n<code>${escapeHtml(err.message).slice(0, 300)}</code>`);
-        fail.alerted = true;
+      const warnAfter = config.userAlertAfter || Infinity;
+      const onBackup = await tryBackup();
+      if (onBackup) {
+        fail.dark = 0;
+        delete fail.darkSince;
+        // Сайт закрыт надолго, но графики есть: подписчикам — один раз, откуда они теперь и что не работает
+        if (fail.count >= warnAfter && (!fail.backupTold || fail.usersWarned)) {
+          await notifySubscribers({ db, tg, log, providerId, text: backupText(PROVIDERS[providerId]) });
+          fail.backupTold = true;
+          fail.usersWarned = false;
+        }
+      } else {
+        // Графиков нет ниоткуда: считаем отдельно, чтобы разовый сбой резервного источника никого не тревожил
+        fail.dark = (fail.dark ?? fail.count - 1) + 1;
+        fail.darkSince ??= fail.dark > 1 ? fail.since : now.toISOString();
+        if (fail.dark >= warnAfter && !fail.usersWarned) {
+          await notifySubscribers({ db, tg, log, providerId, text: siteDownText(PROVIDERS[providerId], fail.darkSince) });
+          fail.usersWarned = true;
+        }
       }
-      if (fail.count >= (config.userAlertAfter || Infinity) && !fail.usersWarned) {
-        await notifySubscribers({ db, tg, log, providerId, text: siteDownText(PROVIDERS[providerId], fail.since) });
-        fail.usersWarned = true;
+      if (fail.count >= config.failAlertAfter && !fail.alerted) {
+        await notifyAdmins(`⚠️ ${PROVIDERS[providerId].short}: уже ${fail.count} проверок подряд не удаётся получить график с сайта.${onBackup ? ' Графики беру из резервного источника.' : ''}\n<code>${escapeHtml(err.message).slice(0, 300)}</code>`);
+        fail.alerted = true;
       }
       await db.setMeta(failKey, fail);
     }
@@ -264,7 +294,16 @@ export function siteDownText(provider, since) {
     'Как только сайт снова станет доступен, я проверю график и сообщу об изменениях.'
   );
 }
-export function siteBackText(provider) {
+export function backupText(provider) {
+  return (
+    `ℹ️ <b>Графики временно идут из резервного источника</b>\n\n` +
+    `Сайт ${escapeHtml(provider.short)} сейчас закрыт для бота. Графики и их изменения будут приходить как обычно, но возможна задержка.\n\n` +
+    'Аварийные отключения по адресу (/address) временно не отслеживаются: эти данные есть только на сайте ДТЕК. Когда доступ вернётся, бот сообщит.'
+  );
+}
+// afterBackup — графики всё это время шли из резервного источника
+export function siteBackText(provider, afterBackup = false) {
+  if (afterBackup) return `✅ <b>Сайт ${escapeHtml(provider.short)} снова доступен</b>\n\nГрафики снова поступают напрямую с сайта, аварийные отключения по адресу снова отслеживаются.`;
   return `✅ <b>Сайт ${escapeHtml(provider.short)} снова доступен</b>\n\nПроверка графиков возобновлена. Если график изменился, пришлю его отдельным сообщением.`;
 }
 
@@ -425,6 +464,7 @@ ${escapeHtml(found.error)}
 // ---------- запуск из командной строки ----------
 if (import.meta.url === `file://${process.argv[1]}`) {
   const { launchBrowser, fetchDtek } = await import('../lib/sources/dtek.js');
+  const { fetchDtekBackup } = await import('../lib/sources/dtek-backup.js');
   const { renderSchedulePng, renderOverviewPng } = await import('../lib/render.js');
   const config = readConfig();
   let browser;
@@ -436,6 +476,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       sources: {
         dtek: async ({ addresses }) => fetchDtek(await getBrowser(), { url: PROVIDERS.dtek.url, addresses }),
       },
+      backups: { dtek: fetchDtekBackup },
       render: async (payload) => renderSchedulePng(await getBrowser(), payload),
       renderOverview: async (payload) => renderOverviewPng(await getBrowser(), payload),
     });
